@@ -246,7 +246,7 @@
         lives: 3, maxLives: 3, wave: 1, elapsed: 0, shotTimer: 0, spawnTimer: 0,
         menuStep: 'ship', selectedShip: null, selectedWeapon: null, beamActive: false,
         player: { x: 0, y: 0, radius: 13, speed: 265, droneTimer: 0, invulnerable: 0 },
-        bullets: [], enemyBullets: [], enemies: [], particles: [], stars: [],
+        bullets: [], enemyBullets: [], enemies: [], mines: [], particles: [], stars: [],
         aim: { x: 0, y: 0 }, pointer: { x: 0, y: 0, active: false, touch: false },
         width: 0, height: 0, dpr: 1, lastTime: 0
       };
@@ -328,10 +328,11 @@
           state.bullets.push({
             x: state.player.x + backX * 15 + perpendicularX * offset,
             y: state.player.y + backY * 15 + perpendicularY * offset,
-            vx: backX * 210,
-            vy: backY * 210,
-            speed: 210,
+            vx: backX * 320,
+            vy: backY * 320,
+            speed: 320,
             age: 0,
+            lifetime: 3,
             missile: true,
             damage: 2,
             radius: 5
@@ -364,10 +365,10 @@
         const enemyX = enemy.x;
         const enemyY = enemy.y;
         enemy.y = state.height + 200;
-        state.score += enemy.shooter ? 500 : enemy.heavy ? 300 : 100;
+        state.score += enemy.rusher ? 250 : enemy.shooter ? 500 : enemy.heavy ? 300 : 100;
         document.getElementById('score').textContent = formatScore(state.score);
-        const color = enemy.shooter ? '#73d6c6' : enemy.heavy ? '#ff765e' : '#e69b70';
-        burst(enemyX, enemyY, color, enemy.shooter || enemy.heavy ? 20 : 12);
+        const color = enemy.rusher ? '#ffc06b' : enemy.shooter ? '#73d6c6' : enemy.heavy ? '#ff765e' : '#e69b70';
+        burst(enemyX, enemyY, color, enemy.rusher || enemy.shooter || enemy.heavy ? 20 : 12);
       }
 
       function startGame() {
@@ -383,6 +384,7 @@
         state.bullets = [];
         state.enemyBullets = [];
         state.enemies = [];
+        state.mines = [];
         state.particles = [];
         state.player.x = state.width / 2;
         state.player.y = state.height * .78;
@@ -427,6 +429,27 @@
       }
 
       function spawnEnemy() {
+        if (state.wave >= 3 && Math.random() < .07) {
+          const direction = Math.random() < .5 ? 1 : -1;
+          const radius = 15;
+          const startX = direction === 1 ? -radius : state.width + radius;
+          state.enemies.push({
+            x: startX,
+            y: 60 + Math.random() * Math.max(1, state.height - 120),
+            radius,
+            hp: 2,
+            maxHp: 2,
+            rusher: true,
+            phase: 'approach',
+            direction,
+            targetX: startX + direction * 300,
+            pauseTimer: 3,
+            mineTimer: .32,
+            vx: direction * 170,
+            vy: 0
+          });
+          return;
+        }
         const shooter = Math.random() < .035;
         const radius = shooter ? 16 : 12;
         if (shooter) {
@@ -513,13 +536,15 @@
       function drawEnemy(enemy) {
         ctx.save();
         ctx.translate(enemy.x, enemy.y);
-        const facing = enemy.shooter
-          ? Math.atan2(state.player.y - enemy.y, state.player.x - enemy.x) + Math.PI / 2
-          : Math.PI;
+        const facing = enemy.rusher
+          ? enemy.phase === 'dash' ? Math.atan2(enemy.vy, enemy.vx) + Math.PI / 2 : enemy.direction * Math.PI / 2
+          : enemy.shooter
+            ? Math.atan2(state.player.y - enemy.y, state.player.x - enemy.x) + Math.PI / 2
+            : Math.PI;
         ctx.rotate(facing);
         ctx.shadowBlur = 15;
-        ctx.shadowColor = enemy.shooter ? '#73d6c6' : enemy.heavy ? '#ff765e' : '#da7059';
-        ctx.fillStyle = enemy.shooter ? '#56aa9f' : enemy.heavy ? '#d96e5d' : '#a95b50';
+        ctx.shadowColor = enemy.rusher ? '#ffc06b' : enemy.shooter ? '#73d6c6' : enemy.heavy ? '#ff765e' : '#da7059';
+        ctx.fillStyle = enemy.rusher ? '#e5a84e' : enemy.shooter ? '#56aa9f' : enemy.heavy ? '#d96e5d' : '#a95b50';
         ctx.beginPath();
         ctx.moveTo(0, -enemy.radius - 3);
         ctx.lineTo(enemy.radius + 3, 1);
@@ -529,6 +554,11 @@
         ctx.lineTo(-enemy.radius - 3, 1);
         ctx.closePath(); ctx.fill();
         ctx.shadowBlur = 0;
+        if (enemy.rusher) {
+          ctx.strokeStyle = 'rgba(255, 215, 132, .8)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(0, 0, enemy.radius + 5, 0, Math.PI * 2); ctx.stroke();
+        }
         if (enemy.shooter) {
           ctx.strokeStyle = 'rgba(126, 231, 210, .75)';
           ctx.lineWidth = 1.5;
@@ -635,6 +665,10 @@
         for (const bullet of state.bullets) {
           if (bullet.missile) {
             bullet.age += dt;
+            if (bullet.age >= bullet.lifetime) {
+              bullet.expired = true;
+              continue;
+            }
             if (bullet.age >= .5) {
               const target = nearestEnemy(bullet.x, bullet.y);
               if (target) {
@@ -650,15 +684,67 @@
           bullet.x += bullet.vx * dt;
           bullet.y += bullet.vy * dt;
         }
-        state.bullets = state.bullets.filter(b => b.x > -10 && b.x < state.width + 10 && b.y > -10 && b.y < state.height + 10);
+        state.bullets = state.bullets.filter(b => !b.expired && b.x > -10 && b.x < state.width + 10 && b.y > -10 && b.y < state.height + 10);
         for (const bullet of state.enemyBullets) {
           bullet.x += bullet.vx * dt;
           bullet.y += bullet.vy * dt;
         }
         state.enemyBullets = state.enemyBullets.filter(b => b.x > -10 && b.x < state.width + 10 && b.y > -10 && b.y < state.height + 10);
+        for (const mine of state.mines) {
+          mine.timer -= dt;
+          if (mine.timer <= 0) {
+            const rotation = Math.random() * Math.PI * 2;
+            for (let shot = 0; shot < 3; shot++) {
+              const shotAngle = rotation + shot * Math.PI * 2 / 3;
+              state.enemyBullets.push({ x: mine.x, y: mine.y, vx: Math.cos(shotAngle) * 210,
+                vy: Math.sin(shotAngle) * 210, radius: 4 });
+            }
+            burst(mine.x, mine.y, '#ffc06b', 8);
+            mine.expired = true;
+          }
+        }
+        state.mines = state.mines.filter(mine => !mine.expired);
 
         for (const enemy of state.enemies) {
-          if (enemy.shooter) {
+          if (enemy.rusher) {
+            if (enemy.phase === 'approach') {
+              const remaining = Math.abs(enemy.targetX - enemy.x);
+              const speed = Math.min(190, Math.sqrt(2 * 180 * remaining));
+              const step = Math.min(remaining, speed * dt);
+              enemy.x += enemy.direction * step;
+              enemy.vx = enemy.direction * speed;
+              if (step >= remaining || remaining < 1) {
+                enemy.x = enemy.targetX;
+                enemy.vx = 0;
+                enemy.phase = 'pause';
+              }
+            } else if (enemy.phase === 'pause') {
+              enemy.pauseTimer -= dt;
+              if (enemy.pauseTimer <= 0) {
+                const angle = Math.atan2(state.player.y - enemy.y, state.player.x - enemy.x);
+                enemy.vx = Math.cos(angle) * 470;
+                enemy.vy = Math.sin(angle) * 470;
+                enemy.phase = 'dash';
+                enemy.mineTimer = .25;
+              }
+            } else {
+              enemy.x += enemy.vx * dt;
+              enemy.y += enemy.vy * dt;
+              enemy.mineTimer -= dt;
+              if (enemy.mineTimer <= 0) {
+                const speed = Math.hypot(enemy.vx, enemy.vy) || 1;
+                state.mines.push({
+                  x: enemy.x - enemy.vx / speed * enemy.radius,
+                  y: enemy.y - enemy.vy / speed * enemy.radius,
+                  timer: 1,
+                  radius: 7
+                });
+                enemy.mineTimer = .34;
+              }
+              if (enemy.x < -enemy.radius || enemy.x > state.width + enemy.radius
+                || enemy.y < -enemy.radius || enemy.y > state.height + enemy.radius) enemy.dead = true;
+            }
+          } else if (enemy.shooter) {
             const dxToPlayer = state.player.x - enemy.x;
             const dyToPlayer = state.player.y - enemy.y;
             const distance = Math.hypot(dxToPlayer, dyToPlayer) || 1;
@@ -715,7 +801,7 @@
             if (state.lives <= 0) { gameOver(); return; }
           }
         }
-        state.enemies = state.enemies.filter(e => e.y < state.height + 100);
+        state.enemies = state.enemies.filter(e => !e.dead && e.x > -100 && e.x < state.width + 100 && e.y < state.height + 100);
         for (const particle of state.particles) {
           particle.x += particle.vx * dt; particle.y += particle.vy * dt;
           particle.vx *= Math.max(0, 1 - dt * 2); particle.vy *= Math.max(0, 1 - dt * 2);
@@ -756,6 +842,13 @@
         for (const bullet of state.enemyBullets) {
           ctx.fillStyle = '#ff8068'; ctx.shadowColor = '#ff604f'; ctx.shadowBlur = 14;
           ctx.beginPath(); ctx.arc(bullet.x, bullet.y, bullet.radius, 0, Math.PI * 2); ctx.fill();
+        }
+        for (const mine of state.mines) {
+          const pulse = .8 + Math.sin(state.elapsed * 16) * .2;
+          ctx.fillStyle = '#ffb65f'; ctx.shadowColor = '#ff765e'; ctx.shadowBlur = 14;
+          ctx.beginPath(); ctx.arc(mine.x, mine.y, mine.radius * pulse, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 220, 145, .8)'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(mine.x, mine.y, mine.radius + (1 - mine.timer) * 5, 0, Math.PI * 2); ctx.stroke();
         }
         ctx.shadowBlur = 0;
         for (const enemy of state.enemies) drawEnemy(enemy);
