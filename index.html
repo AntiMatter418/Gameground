@@ -616,7 +616,7 @@
         document.getElementById('score').textContent = formatScore(state.score);
         const color = enemy.rusher ? '#ffc06b' : enemy.shooter ? '#73d6c6' : enemy.heavy ? '#ff765e' : '#e69b70';
         burst(enemyX, enemyY, color, enemy.rusher || enemy.shooter || enemy.heavy ? 20 : 12);
-        if (Math.random() < .3) state.pickups.push({ x: enemyX, y: enemyY, radius: 7, timer: 12, phase: Math.random() * Math.PI * 2 });
+        if (Math.random() < .05) state.pickups.push({ x: enemyX, y: enemyY, radius: 7, timer: 12, phase: Math.random() * Math.PI * 2 });
       }
 
       function startGame() {
@@ -704,6 +704,17 @@
       }
 
       function spawnEnemy() {
+        if (state.wave > 5 && Math.random() < .08) {
+          const direction = Math.random() < .5 ? 1 : -1;
+          state.enemies.push({
+            x: direction > 0 ? -28 : state.width + 28,
+            y: 70 + Math.random() * Math.max(1, state.height - 140),
+            radius: 24, hp: 8, maxHp: 8, carrier: true,
+            direction, speed: 65, phase: Math.random() * Math.PI * 2,
+            shotTimer: 1.1, mineTimer: 2
+          });
+          return;
+        }
         if (state.wave >= 3 && Math.random() < .07) {
           const direction = Math.random() < .5 ? 1 : -1;
           const radius = 15;
@@ -747,11 +758,15 @@
         state.enemies = [];
         state.mines = [];
         state.enemyBullets = [];
+        const sector20Boss = state.bossSector === 20;
         state.boss = {
-          x: state.width / 2, y: 58, radius: 42, hp: 360, maxHp: 360,
-          phase: 'attack', attackIndex: 0, attackTimer: .8, volleyCount: 0,
+          type: sector20Boss ? 'orbital' : 'warden',
+          x: state.width / 2, y: sector20Boss ? -54 : 58, radius: sector20Boss ? 48 : 42,
+          hp: sector20Boss ? 620 : 360, maxHp: sector20Boss ? 620 : 360,
+          phase: sector20Boss ? 'entrance' : 'attack', attackIndex: 0, attackTimer: .8, volleyCount: 0,
           destination: null, circles: [], missiles: [], explosions: [],
-          missileIndex: 0, missileTimer: 0
+          missileIndex: 0, missileTimer: 0, grenades: [], pulseCount: 0,
+          telegraphTimer: 0, laserTimer: 0, laserAngle: 0, laserHitTimer: 0
         };
       }
 
@@ -810,9 +825,146 @@
         }
       }
 
+      function spawnOrbitalBossShooters() {
+        for (let index = 0; index < 4; index++) {
+          const radius = 16;
+          state.enemies.push({
+            x: state.width * (index + 1) / 5,
+            y: 48 + Math.random() * 40,
+            radius, hp: 4, maxHp: 4, speed: 0,
+            phase: Math.random() * Math.PI * 2, shooter: true, shotTimer: .8 + Math.random() * .5
+          });
+        }
+      }
+
+      function fireOrbitalPulse(boss) {
+        const offset = boss.pulseCount * Math.PI / 12;
+        for (let index = 0; index < 12; index++) {
+          const angle = offset + index * Math.PI / 6;
+          state.enemyBullets.push({ x: boss.x, y: boss.y,
+            vx: Math.cos(angle) * 230, vy: Math.sin(angle) * 230, radius: 5.5 });
+        }
+        boss.pulseCount++;
+      }
+
+      function beginOrbitalBossAttack(boss) {
+        boss.phase = 'attack';
+        boss.attackTimer = .8;
+        if (boss.attackIndex === 1) {
+          boss.phase = 'telegraph';
+          boss.telegraphTimer = 1;
+          boss.laserAngle = Math.atan2(state.player.y - boss.y, state.player.x - boss.x);
+          boss.pulseCount = 0;
+        } else if (boss.attackIndex === 2) {
+          const launchAngle = Math.atan2(state.player.y - boss.y, state.player.x - boss.x);
+          boss.grenades = [-1, 0, 1].map(offset => {
+            const targetX = Math.max(50, Math.min(state.width - 50, state.player.x + offset * 115));
+            const targetY = Math.max(50, Math.min(state.height - 50, state.player.y - 20));
+            const angle = Math.atan2(targetY - boss.y, targetX - boss.x) + offset * .1;
+            return {
+              x: boss.x, y: boss.y,
+              targetX, targetY,
+              vx: Math.cos(angle) * 210, vy: Math.sin(angle) * 210,
+              timer: 1.5, radius: 88, exploded: false, damaged: false
+            };
+          });
+          boss.phase = 'grenades';
+        }
+      }
+
+      function finishOrbitalBossAttack(boss) {
+        boss.phase = 'recovery';
+        boss.recoveryTimer = 1.25;
+      }
+
+      function updateOrbitalBoss(dt) {
+        const boss = state.boss;
+        if (boss.phase === 'entrance') {
+          const targetY = state.height / 2;
+          const step = 95 * dt;
+          if (targetY - boss.y <= step) {
+            boss.x = state.width / 2;
+            boss.y = targetY;
+            boss.attackIndex = 0;
+            beginOrbitalBossAttack(boss);
+          } else {
+            boss.x = state.width / 2;
+            boss.y += step;
+          }
+        } else if (boss.phase === 'recovery') {
+          boss.recoveryTimer -= dt;
+          if (boss.recoveryTimer <= 0) {
+            boss.attackIndex = (boss.attackIndex + 1) % 3;
+            beginOrbitalBossAttack(boss);
+          }
+        } else if (boss.phase === 'attack') {
+          boss.attackTimer -= dt;
+          if (boss.attackIndex === 0 && boss.attackTimer <= 0) {
+            spawnOrbitalBossShooters();
+            finishOrbitalBossAttack(boss);
+          }
+        } else if (boss.phase === 'telegraph') {
+          boss.telegraphTimer -= dt;
+          if (boss.telegraphTimer <= 0) {
+            boss.phase = 'laser';
+            boss.laserTimer = .65;
+            boss.pulseTimer = 0;
+            boss.laserHitTimer = 0;
+          }
+        } else if (boss.phase === 'laser') {
+          boss.laserTimer -= dt;
+          boss.pulseTimer -= dt;
+          if (boss.pulseCount < 3 && boss.pulseTimer <= 0) {
+            fireOrbitalPulse(boss);
+            boss.pulseTimer = .2;
+          }
+          boss.laserHitTimer -= dt;
+          const relativeX = state.player.x - boss.x;
+          const relativeY = state.player.y - boss.y;
+          const along = relativeX * Math.cos(boss.laserAngle) + relativeY * Math.sin(boss.laserAngle);
+          const across = Math.abs(relativeX * Math.sin(boss.laserAngle) - relativeY * Math.cos(boss.laserAngle));
+          if (along > 0 && along < Math.hypot(state.width, state.height) && across < 24
+            && boss.laserHitTimer <= 0 && state.player.invulnerable <= 0) {
+            boss.laserHitTimer = .8;
+            if (damagePlayer()) return true;
+          }
+          if (boss.pulseCount === 3 && boss.laserTimer <= 0) finishOrbitalBossAttack(boss);
+        } else if (boss.phase === 'grenades') {
+          for (const grenade of boss.grenades) {
+            if (!grenade.exploded) {
+              const dx = grenade.targetX - grenade.x;
+              const dy = grenade.targetY - grenade.y;
+              const distance = Math.hypot(dx, dy) || 1;
+              const step = Math.min(distance, 210 * dt);
+              grenade.x += dx / distance * step;
+              grenade.y += dy / distance * step;
+              grenade.timer -= dt;
+              if (grenade.timer <= 0) {
+                grenade.exploded = true;
+                grenade.timer = .45;
+                burst(grenade.x, grenade.y, '#ffb36b', 14);
+                if (!grenade.damaged && Math.hypot(state.player.x - grenade.x, state.player.y - grenade.y) < grenade.radius + state.player.radius) {
+                  grenade.damaged = true;
+                  if (damagePlayer()) return true;
+                }
+              }
+            } else {
+              grenade.timer -= dt;
+            }
+          }
+          boss.grenades = boss.grenades.filter(grenade => grenade.timer > 0);
+          if (!boss.grenades.length) finishOrbitalBossAttack(boss);
+        }
+
+        if (Math.hypot(state.player.x - boss.x, state.player.y - boss.y) < state.player.radius + boss.radius
+          && damagePlayer()) return true;
+        return false;
+      }
+
       function updateBoss(dt) {
         const boss = state.boss;
         if (!boss) return false;
+        if (boss.type === 'orbital') return updateOrbitalBoss(dt);
 
         if (boss.phase === 'reposition') {
           const dx = boss.destination.x - boss.x;
@@ -913,6 +1065,22 @@
           vy: Math.sin(angle) * speed, radius: 5 });
       }
 
+      function carrierDronePositions(enemy) {
+        return [0, 1, 2].map(index => {
+          const angle = state.elapsed * 2 + index * Math.PI * 2 / 3;
+          const orbit = enemy.radius + 16;
+          return { x: enemy.x + Math.cos(angle) * orbit, y: enemy.y + Math.sin(angle) * orbit };
+        });
+      }
+
+      function fireCarrierVolley(enemy) {
+        for (const drone of carrierDronePositions(enemy)) {
+          const angle = Math.atan2(state.player.y - drone.y, state.player.x - drone.x);
+          state.enemyBullets.push({ x: drone.x, y: drone.y,
+            vx: Math.cos(angle) * 185, vy: Math.sin(angle) * 185, radius: 4.5 });
+        }
+      }
+
       function shoot() {
         const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
         const directionX = Math.cos(angle);
@@ -995,6 +1163,32 @@
       function drawEnemy(enemy) {
         ctx.save();
         ctx.translate(enemy.x, enemy.y);
+        if (enemy.carrier) {
+          ctx.shadowColor = '#e9a963'; ctx.shadowBlur = 18;
+          ctx.fillStyle = '#73513e';
+          ctx.beginPath();
+          ctx.moveTo(-enemy.radius, -enemy.radius * .55);
+          ctx.lineTo(-enemy.radius * .55, -enemy.radius);
+          ctx.lineTo(enemy.radius * .55, -enemy.radius);
+          ctx.lineTo(enemy.radius, -enemy.radius * .55);
+          ctx.lineTo(enemy.radius, enemy.radius * .55);
+          ctx.lineTo(enemy.radius * .55, enemy.radius);
+          ctx.lineTo(-enemy.radius * .55, enemy.radius);
+          ctx.lineTo(-enemy.radius, enemy.radius * .55);
+          ctx.closePath(); ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = '#f1c47b'; ctx.lineWidth = 2; ctx.stroke();
+          ctx.fillStyle = '#d79a5a'; ctx.fillRect(-10, -5, 20, 10);
+          for (const drone of carrierDronePositions(enemy)) {
+            ctx.fillStyle = '#9be8f2';
+            ctx.strokeStyle = 'rgba(155, 232, 242, .35)'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.arc(drone.x - enemy.x, drone.y - enemy.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
+          ctx.fillStyle = '#342322'; ctx.fillRect(-enemy.radius, enemy.radius + 7, enemy.radius * 2, 3);
+          ctx.fillStyle = '#ffb17e'; ctx.fillRect(-enemy.radius, enemy.radius + 7, enemy.radius * 2 * enemy.hp / enemy.maxHp, 3);
+          ctx.restore();
+          return;
+        }
         const facing = enemy.rusher
           ? enemy.phase === 'dash' ? Math.atan2(enemy.vy, enemy.vx) + Math.PI / 2 : enemy.direction * Math.PI / 2
           : enemy.shooter
@@ -1035,6 +1229,10 @@
       function drawBoss() {
         const boss = state.boss;
         if (!boss) return;
+        if (boss.type === 'orbital') {
+          drawOrbitalBoss(boss);
+          return;
+        }
 
         for (const circle of boss.circles) {
           const pulse = .9 + Math.sin(state.elapsed * 8 + circle.x) * .1;
@@ -1098,6 +1296,82 @@
         ctx.font = '500 9px "DM Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillText('SECTOR WARDEN', state.width / 2, 40);
+      }
+
+      function drawOrbitalBoss(boss) {
+        if (boss.phase === 'telegraph' || boss.phase === 'laser') {
+          const endX = boss.x + Math.cos(boss.laserAngle) * Math.hypot(state.width, state.height);
+          const endY = boss.y + Math.sin(boss.laserAngle) * Math.hypot(state.width, state.height);
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(boss.x, boss.y);
+          ctx.lineTo(endX, endY);
+          if (boss.phase === 'telegraph') {
+            ctx.strokeStyle = 'rgba(255, 247, 205, .25)';
+            ctx.lineWidth = 18;
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(255, 255, 236, .5)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          } else {
+            ctx.shadowColor = '#ff624e'; ctx.shadowBlur = 24;
+            ctx.strokeStyle = 'rgba(255, 92, 72, .8)';
+            ctx.lineWidth = 42;
+            ctx.stroke();
+            ctx.strokeStyle = '#fff1be';
+            ctx.lineWidth = 9;
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        for (const grenade of boss.grenades) {
+          const progress = grenade.exploded ? 1 - grenade.timer / .45 : 0;
+          ctx.fillStyle = grenade.exploded ? `rgba(255, 118, 94, ${.25 * (1 - progress)})` : 'rgba(255, 205, 124, .035)';
+          ctx.strokeStyle = grenade.exploded ? '#ff765e' : 'rgba(255, 220, 145, .7)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash(grenade.exploded ? [] : [7, 6]);
+          ctx.beginPath();
+          ctx.arc(grenade.x, grenade.y, grenade.radius * (grenade.exploded ? .55 + progress * .45 : 1), 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = grenade.exploded ? '#ff765e' : '#ffc06b';
+          ctx.beginPath(); ctx.arc(grenade.x, grenade.y, 7, 0, Math.PI * 2); ctx.fill();
+        }
+
+        ctx.save();
+        ctx.translate(boss.x, boss.y);
+        ctx.rotate(state.elapsed * .18);
+        ctx.shadowColor = '#8edfe5'; ctx.shadowBlur = 28;
+        ctx.fillStyle = '#345963';
+        ctx.beginPath();
+        for (let point = 0; point < 8; point++) {
+          const angle = point * Math.PI / 4;
+          const radius = point % 2 ? boss.radius * .78 : boss.radius;
+          const x = Math.cos(angle) * radius;
+          const y = Math.sin(angle) * radius;
+          if (point === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#a8edf0'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.rotate(-state.elapsed * .36);
+        ctx.strokeStyle = '#f1d292'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(0, 0, boss.radius * .48, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#a8edf0';
+        ctx.beginPath(); ctx.arc(0, 0, boss.radius * .25, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+
+        const barWidth = Math.min(320, state.width - 40);
+        const barX = (state.width - barWidth) / 2;
+        ctx.fillStyle = 'rgba(8, 12, 14, .8)';
+        ctx.fillRect(barX, 14, barWidth, 12);
+        ctx.fillStyle = '#65ccd8';
+        ctx.fillRect(barX + 1, 15, (barWidth - 2) * Math.max(0, boss.hp / boss.maxHp), 10);
+        ctx.fillStyle = '#edf4ee';
+        ctx.font = '500 9px "DM Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('ORBITAL COLOSSUS', state.width / 2, 40);
       }
 
       function drawBackground(dt) {
@@ -1265,6 +1539,7 @@
         for (const pickup of state.pickups) {
           pickup.timer -= dt;
           pickup.phase += dt * 3;
+          pickup.y += 42 * dt;
           if (Math.hypot(state.player.x - pickup.x, state.player.y - pickup.y) < state.player.radius + pickup.radius + 3) {
             state.credits++;
             saveCredits();
@@ -1272,14 +1547,34 @@
             pickup.collected = true;
           }
         }
-        state.pickups = state.pickups.filter(pickup => !pickup.collected && pickup.timer > 0);
+        state.pickups = state.pickups.filter(pickup => !pickup.collected && pickup.timer > 0 && pickup.y < state.height + pickup.radius);
 
         if (updateBoss(dt)) return;
 
         for (const enemy of state.enemies) {
           const previousX = enemy.x;
           const previousY = enemy.y;
-          if (enemy.rusher) {
+          if (enemy.carrier) {
+            enemy.x += enemy.direction * enemy.speed * dt;
+            enemy.phase += dt * 2;
+            enemy.shotTimer -= dt;
+            if (enemy.shotTimer <= 0) {
+              fireCarrierVolley(enemy);
+              enemy.shotTimer = 1.6;
+            }
+            enemy.mineTimer -= dt;
+            if (enemy.mineTimer <= 0) {
+              state.mines.push({
+                x: enemy.x - enemy.direction * enemy.radius,
+                y: enemy.y,
+                timer: 1.2,
+                radius: 7
+              });
+              enemy.mineTimer = 2;
+            }
+            if ((enemy.direction > 0 && enemy.x > state.width + enemy.radius)
+              || (enemy.direction < 0 && enemy.x < -enemy.radius)) enemy.dead = true;
+          } else if (enemy.rusher) {
             if (enemy.phase === 'approach') {
               const remaining = Math.abs(enemy.targetX - enemy.x);
               const speed = Math.min(190, Math.sqrt(2 * 180 * remaining));
@@ -1401,7 +1696,8 @@
           ctx.fillStyle = '#ffc06b';
           ctx.font = '500 11px "DM Mono", monospace';
           ctx.textAlign = 'center';
-          ctx.fillText(`SECTOR WARDEN IN ${Math.ceil(state.bossCountdown)}`, state.width / 2, 28);
+          const bossName = state.wave === 20 ? 'ORBITAL COLOSSUS' : 'SECTOR WARDEN';
+          ctx.fillText(`${bossName} IN ${Math.ceil(state.bossCountdown)}`, state.width / 2, 28);
         }
         if (state.beamActive) {
           const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
@@ -1507,6 +1803,19 @@
         if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) event.preventDefault();
         keys.add(key);
         if (key === 'e' && state.running) deployDrone();
+        if (key === 'p' && state.running && !event.repeat) {
+          state.wave++;
+          state.sectorBase = state.wave;
+          state.sectorElapsed = 0;
+          state.nextBossSector = Math.max(state.nextBossSector, Math.ceil(state.wave / 10) * 10);
+          state.bossCountdown = null;
+          state.bossSpawned = false;
+          state.boss = null;
+          state.enemies = [];
+          state.mines = [];
+          state.enemyBullets = [];
+          document.getElementById('wave').textContent = String(state.wave).padStart(2, '0');
+        }
         if (key === 'Enter' && !state.running) startButton.click();
       });
       window.addEventListener('keyup', event => keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key));
