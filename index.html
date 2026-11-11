@@ -254,8 +254,17 @@
         }
       })();
       const unlockedShips = Array.isArray(savedShips) ? savedShips.filter(ship => ship === 'artillery') : [];
+      const baseWeapons = ['standard', 'beam', 'missile'];
+      const savedWeapons = (() => {
+        try {
+          return JSON.parse(localStorage.getItem('starfall-weapons') || '[]');
+        } catch {
+          return [];
+        }
+      })();
+      const unlockedWeapons = Array.isArray(savedWeapons) ? savedWeapons.filter(weapon => weapon === 'shred') : [];
       const shipStats = {
-        scout: { speed: 370, hull: 2, radius: 11 },
+        scout: { speed: 370, hull: 3, radius: 11 },
         dreadnought: { speed: 170, hull: 5, radius: 16 },
         engineer: { speed: 265, hull: 2, radius: 12 },
         artillery: { speed: 225, hull: 4, radius: 14 }
@@ -264,6 +273,7 @@
         running: false, score: 0, best: Number(localStorage.getItem('starfall-best') || 0),
         credits: Math.max(0, Number(localStorage.getItem('starfall-credits') || 0) || 0),
         ownedShips: [...new Set([...baseShips, ...unlockedShips])],
+        ownedWeapons: [...new Set([...baseWeapons, ...unlockedWeapons])],
         lives: 3, maxLives: 3, wave: 1, elapsed: 0, sectorElapsed: 0, sectorBase: 1, shotTimer: 0, spawnTimer: 0,
         bossCountdown: null, bossSpawned: false, boss: null, bossSector: 0, nextBossSector: 10,
         damageUpgrade: 0, speedUpgrade: 0, droneCapacity: 0, drones: [],
@@ -324,6 +334,7 @@
         startButton.textContent = choosingShip ? 'CHOOSE WEAPON' : 'LAUNCH MISSION';
         startButton.disabled = choosingShip ? !state.selectedShip : !state.selectedWeapon;
         if (choosingShip) renderShipOptions();
+        else renderWeaponOptions();
         shipOptions.querySelectorAll('[data-ship]').forEach(card => {
           card.classList.toggle('selected', card.dataset.ship === state.selectedShip);
         });
@@ -350,6 +361,24 @@
         }
       }
 
+      function renderWeaponOptions() {
+        const weaponDetails = {
+          standard: ['STANDARD', 'TWIN CANNONS', 'Reliable, fast twin-shot fire.'],
+          beam: ['BEAM', '150 UNIT RANGE', 'Low damage, continuous contact burn.'],
+          missile: ['MISSILES', 'HOMING SALVO', 'Four rockets launch backward, then seek targets.'],
+          shred: ['SHRED', '8-ROUND CONE', 'A burst of eight low-damage shots with varied speed.']
+        };
+        weaponOptions.innerHTML = '';
+        for (const weapon of state.ownedWeapons) {
+          const [name, type, description] = weaponDetails[weapon];
+          const card = document.createElement('button');
+          card.className = 'option-card';
+          card.dataset.weapon = weapon;
+          card.innerHTML = `<span class="option-name">${name}</span><span class="option-type">${type}</span><span class="option-description">${description}</span>`;
+          weaponOptions.append(card);
+        }
+      }
+
       function saveCredits() {
         localStorage.setItem('starfall-credits', String(state.credits));
         document.getElementById('credits').textContent = state.credits;
@@ -370,7 +399,8 @@
           { id: 'damage', name: 'HOT LOAD', type: '+1 DAMAGE', description: 'Increase weapon damage for this run.', cost: 5, available: state.damageUpgrade < 5 },
           { id: 'speed', name: 'AFTERBURNER', type: '+10% SPEED', description: 'Increase movement speed for this run.', cost: 4, available: state.speedUpgrade < 4 },
           { id: 'drone', name: 'DRONE POD', type: 'E / DEPLOY SUPPORT', description: 'Add one deployable combat drone, up to three.', cost: 5, available: state.droneCapacity < 3 },
-          { id: 'artillery', name: 'ARTILLERY VESSEL', type: 'PERMANENT SHIP UNLOCK', description: 'Unlock its triple homing-charge attack for future runs.', cost: 18, available: !state.ownedShips.includes('artillery') }
+          { id: 'artillery', name: 'ARTILLERY VESSEL', type: 'PERMANENT SHIP UNLOCK', description: 'Unlock its triple homing-charge attack for future runs.', cost: 18, available: !state.ownedShips.includes('artillery') },
+          { id: 'shred', name: 'SHRED', type: 'PERMANENT WEAPON UNLOCK', description: 'Unlock an eight-shot cone burst for future runs.', cost: 22, available: !state.ownedWeapons.includes('shred') }
         ];
         shopOptions.innerHTML = '';
         for (const item of items) {
@@ -399,7 +429,7 @@
       }
 
       function purchase(item) {
-        const costs = { heal: 2, hull: 6, damage: 5, speed: 4, drone: 5, artillery: 18 };
+        const costs = { heal: 2, hull: 6, damage: 5, speed: 4, drone: 5, artillery: 18, shred: 22 };
         const cost = costs[item];
         if (!cost || state.credits < cost) return;
         if (item === 'heal' && state.lives >= state.maxLives) return;
@@ -408,6 +438,7 @@
         if (item === 'speed' && state.speedUpgrade >= 4) return;
         if (item === 'drone' && state.droneCapacity >= 3) return;
         if (item === 'artillery' && state.ownedShips.includes('artillery')) return;
+        if (item === 'shred' && state.ownedWeapons.includes('shred')) return;
 
         state.credits -= cost;
         if (item === 'heal') state.lives++;
@@ -418,6 +449,10 @@
         if (item === 'artillery') {
           state.ownedShips.push('artillery');
           localStorage.setItem('starfall-ships', JSON.stringify(state.ownedShips));
+        }
+        if (item === 'shred') {
+          state.ownedWeapons.push('shred');
+          localStorage.setItem('starfall-weapons', JSON.stringify(state.ownedWeapons));
         }
         saveCredits();
         paintLives();
@@ -559,9 +594,10 @@
 
       function updateDrones(dt) {
         state.drones.forEach((drone, index) => {
+          const target = nearestEnemy(drone.x, drone.y);
           const angle = state.elapsed * .7 + index * Math.PI;
-          const goalX = state.player.x + Math.cos(angle) * 58;
-          const goalY = state.player.y + Math.sin(angle) * 46;
+          const goalX = target ? target.x + Math.cos(angle) * 58 : drone.x;
+          const goalY = target ? target.y + Math.sin(angle) * 46 : drone.y;
           let moveX = goalX - drone.x;
           let moveY = goalY - drone.y;
           const hostiles = state.boss ? [...state.enemies, state.boss] : state.enemies;
@@ -591,7 +627,6 @@
             }
           }
 
-          const target = nearestEnemy(drone.x, drone.y);
           drone.fireTimer -= dt;
           if (target && drone.fireTimer <= 0) {
             const intercept = predictEnemyPosition(target, drone.x, drone.y, 360);
@@ -706,13 +741,8 @@
       function spawnEnemy() {
         if (state.wave > 5 && Math.random() < .08) {
           const direction = Math.random() < .5 ? 1 : -1;
-          state.enemies.push({
-            x: direction > 0 ? -28 : state.width + 28,
-            y: 70 + Math.random() * Math.max(1, state.height - 140),
-            radius: 24, hp: 8, maxHp: 8, carrier: true,
-            direction, speed: 65, phase: Math.random() * Math.PI * 2,
-            shotTimer: 1.1, mineTimer: 2
-          });
+          spawnCarrierEnemy(direction > 0 ? -28 : state.width + 28,
+            70 + Math.random() * Math.max(1, state.height - 140), direction);
           return;
         }
         if (state.wave >= 3 && Math.random() < .07) {
@@ -751,6 +781,14 @@
           drift: (Math.random() - .5) * 55, phase: Math.random() * Math.PI * 2, heavy });
       }
 
+      function spawnCarrierEnemy(x, y, direction) {
+        state.enemies.push({
+          x, y, radius: 24, hp: 14, maxHp: 14, carrier: true,
+          direction, speed: 65, phase: Math.random() * Math.PI * 2,
+          shotTimer: 2.2, mineTimer: 2
+        });
+      }
+
       function spawnBoss() {
         state.bossCountdown = null;
         state.bossSpawned = true;
@@ -763,6 +801,7 @@
           type: sector20Boss ? 'orbital' : 'warden',
           x: state.width / 2, y: sector20Boss ? -54 : 58, radius: sector20Boss ? 48 : 42,
           hp: sector20Boss ? 620 : 360, maxHp: sector20Boss ? 620 : 360,
+          facing: Math.PI,
           phase: sector20Boss ? 'entrance' : 'attack', attackIndex: 0, attackTimer: .8, volleyCount: 0,
           destination: null, circles: [], missiles: [], explosions: [],
           missileIndex: 0, missileTimer: 0, grenades: [], pulseCount: 0,
@@ -795,7 +834,8 @@
 
       function finishBossAttack(boss) {
         if (boss.attackIndex === 2) boss.circles = [];
-        boss.phase = 'reposition';
+        boss.phase = 'turn';
+        boss.turnTimer = .65;
         const margin = boss.radius + 18;
         const edge = Math.floor(Math.random() * 4);
         boss.destination = edge === 0
@@ -835,6 +875,16 @@
             phase: Math.random() * Math.PI * 2, shooter: true, shotTimer: .8 + Math.random() * .5
           });
         }
+        for (const direction of [-1, 1]) {
+          state.enemies.push({
+            x: direction > 0 ? -15 : state.width + 15,
+            y: state.height * .35 + (Math.random() - .5) * 70,
+            radius: 15, hp: 2, maxHp: 2, rusher: true,
+            phase: 'dash', direction, vx: direction * 210, vy: 0, mineTimer: .3
+          });
+        }
+        spawnCarrierEnemy(30, state.height * .24, 1);
+        spawnCarrierEnemy(state.width - 30, state.height * .24, -1);
       }
 
       function fireOrbitalPulse(boss) {
@@ -856,25 +906,34 @@
           boss.laserAngle = Math.atan2(state.player.y - boss.y, state.player.x - boss.x);
           boss.pulseCount = 0;
         } else if (boss.attackIndex === 2) {
-          const launchAngle = Math.atan2(state.player.y - boss.y, state.player.x - boss.x);
-          boss.grenades = [-1, 0, 1].map(offset => {
-            const targetX = Math.max(50, Math.min(state.width - 50, state.player.x + offset * 115));
-            const targetY = Math.max(50, Math.min(state.height - 50, state.player.y - 20));
-            const angle = Math.atan2(targetY - boss.y, targetX - boss.x) + offset * .1;
+          boss.grenades = Array.from({ length: 8 }, () => {
+            const angle = Math.random() * Math.PI * 2;
+            const speed = 90 + Math.random() * 150;
             return {
               x: boss.x, y: boss.y,
-              targetX, targetY,
-              vx: Math.cos(angle) * 210, vy: Math.sin(angle) * 210,
-              timer: 1.5, radius: 88, exploded: false, damaged: false
+              vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+              timer: 1.5, radius: 62, exploded: false, damaged: false
             };
           });
-          boss.phase = 'grenades';
+          boss.coreMine = { x: boss.x, y: boss.y, timer: 1.5, radius: 98, exploded: false, damaged: false };
+          const margin = 30;
+          const count = 8 + Math.floor(Math.random() * 5);
+          boss.circles = Array.from({ length: count }, () => ({
+            x: margin + Math.random() * (state.width - margin * 2),
+            y: margin + Math.random() * (state.height - margin * 2),
+            radius: 18 + Math.random() * 10, missileFired: false, hit: false
+          }));
+          boss.missiles = [];
+          boss.explosions = [];
+          boss.missileIndex = 0;
+          boss.missileTimer = .35;
+          boss.phase = 'minefield';
         }
       }
 
       function finishOrbitalBossAttack(boss) {
         boss.phase = 'recovery';
-        boss.recoveryTimer = 1.25;
+        boss.recoveryTimer = 2;
       }
 
       function updateOrbitalBoss(dt) {
@@ -929,31 +988,83 @@
             if (damagePlayer()) return true;
           }
           if (boss.pulseCount === 3 && boss.laserTimer <= 0) finishOrbitalBossAttack(boss);
-        } else if (boss.phase === 'grenades') {
-          for (const grenade of boss.grenades) {
-            if (!grenade.exploded) {
-              const dx = grenade.targetX - grenade.x;
-              const dy = grenade.targetY - grenade.y;
-              const distance = Math.hypot(dx, dy) || 1;
-              const step = Math.min(distance, 210 * dt);
-              grenade.x += dx / distance * step;
-              grenade.y += dy / distance * step;
-              grenade.timer -= dt;
-              if (grenade.timer <= 0) {
-                grenade.exploded = true;
-                grenade.timer = .45;
-                burst(grenade.x, grenade.y, '#ffb36b', 14);
-                if (!grenade.damaged && Math.hypot(state.player.x - grenade.x, state.player.y - grenade.y) < grenade.radius + state.player.radius) {
-                  grenade.damaged = true;
+        } else if (boss.phase === 'minefield') {
+          boss.missileTimer -= dt;
+          if (boss.missileIndex < boss.circles.length && boss.missileTimer <= 0) {
+            const circle = boss.circles[boss.missileIndex++];
+            circle.missileFired = true;
+            boss.missiles.push({ x: boss.x, y: boss.y, targetX: circle.x, targetY: circle.y, speed: 330 });
+            boss.missileTimer = .16;
+          }
+
+          for (const missile of boss.missiles) {
+            const dx = missile.targetX - missile.x;
+            const dy = missile.targetY - missile.y;
+            const distance = Math.hypot(dx, dy) || 1;
+            const step = missile.speed * dt;
+            if (distance <= step + 4) {
+              missile.expired = true;
+              boss.explosions.push({ x: missile.targetX, y: missile.targetY, radius: 52, timer: .65, damaged: false });
+              const circle = boss.circles.find(target => target.x === missile.targetX && target.y === missile.targetY);
+              if (circle) circle.hit = true;
+            } else {
+              missile.x += dx / distance * step;
+              missile.y += dy / distance * step;
+            }
+          }
+          boss.missiles = boss.missiles.filter(missile => !missile.expired);
+
+          for (const explosion of boss.explosions) {
+            explosion.timer -= dt;
+            if (!explosion.damaged && Math.hypot(state.player.x - explosion.x, state.player.y - explosion.y) < explosion.radius + state.player.radius) {
+              explosion.damaged = true;
+              if (damagePlayer()) return true;
+            }
+          }
+          boss.explosions = boss.explosions.filter(explosion => explosion.timer > 0);
+
+          for (const mine of boss.grenades) {
+            if (!mine.exploded) {
+              mine.x += mine.vx * dt;
+              mine.y += mine.vy * dt;
+              mine.timer -= dt;
+              if (mine.timer <= 0) {
+                mine.exploded = true;
+                mine.timer = .45;
+                burst(mine.x, mine.y, '#ffb36b', 12);
+                if (!mine.damaged && Math.hypot(state.player.x - mine.x, state.player.y - mine.y) < mine.radius + state.player.radius) {
+                  mine.damaged = true;
                   if (damagePlayer()) return true;
                 }
               }
             } else {
-              grenade.timer -= dt;
+              mine.timer -= dt;
             }
           }
-          boss.grenades = boss.grenades.filter(grenade => grenade.timer > 0);
-          if (!boss.grenades.length) finishOrbitalBossAttack(boss);
+          boss.grenades = boss.grenades.filter(mine => mine.timer > 0);
+
+          const core = boss.coreMine;
+          if (!core.exploded) {
+            core.timer -= dt;
+            if (core.timer <= 0) {
+              core.exploded = true;
+              core.timer = .45;
+              burst(core.x, core.y, '#ff765e', 24);
+              if (!core.damaged && Math.hypot(state.player.x - core.x, state.player.y - core.y) < core.radius + state.player.radius) {
+                core.damaged = true;
+                if (damagePlayer()) return true;
+              }
+            }
+          } else {
+            core.timer -= dt;
+          }
+
+          if (!boss.grenades.length && core.timer <= 0 && boss.missileIndex >= boss.circles.length
+            && !boss.missiles.length && !boss.explosions.length) {
+            boss.circles = [];
+            boss.coreMine = null;
+            finishOrbitalBossAttack(boss);
+          }
         }
 
         if (Math.hypot(state.player.x - boss.x, state.player.y - boss.y) < state.player.radius + boss.radius
@@ -961,12 +1072,26 @@
         return false;
       }
 
+      function turnBossTowards(boss, x, y, dt) {
+        const targetAngle = Math.atan2(y - boss.y, x - boss.x) + Math.PI / 2;
+        const difference = Math.atan2(Math.sin(targetAngle - boss.facing), Math.cos(targetAngle - boss.facing));
+        const maxTurn = 5.5 * dt;
+        boss.facing += Math.max(-maxTurn, Math.min(maxTurn, difference));
+        boss.facing = Math.atan2(Math.sin(boss.facing), Math.cos(boss.facing));
+        return Math.abs(difference) <= maxTurn;
+      }
+
       function updateBoss(dt) {
         const boss = state.boss;
         if (!boss) return false;
         if (boss.type === 'orbital') return updateOrbitalBoss(dt);
 
-        if (boss.phase === 'reposition') {
+        if (boss.phase === 'turn') {
+          const aligned = turnBossTowards(boss, boss.destination.x, boss.destination.y, dt);
+          boss.turnTimer -= dt;
+          if (boss.turnTimer <= 0 && aligned) boss.phase = 'reposition';
+        } else if (boss.phase === 'reposition') {
+          turnBossTowards(boss, boss.destination.x, boss.destination.y, dt);
           const dx = boss.destination.x - boss.x;
           const dy = boss.destination.y - boss.y;
           const distance = Math.hypot(dx, dy) || 1;
@@ -981,6 +1106,7 @@
         } else {
           const dx = state.player.x - boss.x;
           const dy = state.player.y - boss.y;
+          turnBossTowards(boss, state.player.x, state.player.y, dt);
           const distance = Math.hypot(dx, dy) || 1;
           boss.x += dx / distance * 28 * dt;
           boss.y += dy / distance * 28 * dt;
@@ -1099,6 +1225,19 @@
         }
         state.particles.push({ x: state.player.x + directionX * 15, y: state.player.y + directionY * 15,
           vx: directionX * 22, vy: directionY * 22, life: .12, maxLife: .12, size: 4, color: '#c9ef77' });
+      }
+
+      function fireShredBurst() {
+        const baseAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        for (let index = 0; index < 8; index++) {
+          const angle = baseAngle + (index / 7 - .5) * .8;
+          const speed = 230 + Math.random() * 220;
+          state.bullets.push({
+            x: state.player.x, y: state.player.y,
+            vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+            damage: .5 + state.damageUpgrade * .25, radius: 2.5, shred: true
+          });
+        }
       }
 
       function drawShip(x, y, angle = 0) {
@@ -1266,24 +1405,41 @@
 
         ctx.save();
         ctx.translate(boss.x, boss.y);
+        ctx.rotate(boss.facing ?? Math.PI);
         ctx.shadowColor = '#ff765e'; ctx.shadowBlur = 24;
         ctx.fillStyle = '#713f39';
         ctx.beginPath();
-        ctx.moveTo(0, -boss.radius);
-        ctx.lineTo(boss.radius * .72, -boss.radius * .58);
-        ctx.lineTo(boss.radius, 0);
-        ctx.lineTo(boss.radius * .72, boss.radius * .58);
-        ctx.lineTo(0, boss.radius);
-        ctx.lineTo(-boss.radius * .72, boss.radius * .58);
-        ctx.lineTo(-boss.radius, 0);
-        ctx.lineTo(-boss.radius * .72, -boss.radius * .58);
+        ctx.moveTo(0, -boss.radius * 1.18);
+        ctx.lineTo(boss.radius * .28, -boss.radius * .38);
+        ctx.lineTo(boss.radius * 1.12, -boss.radius * .04);
+        ctx.lineTo(boss.radius * .62, boss.radius * .3);
+        ctx.lineTo(boss.radius * .42, boss.radius * .82);
+        ctx.lineTo(0, boss.radius * .56);
+        ctx.lineTo(-boss.radius * .42, boss.radius * .82);
+        ctx.lineTo(-boss.radius * .62, boss.radius * .3);
+        ctx.lineTo(-boss.radius * 1.12, -boss.radius * .04);
+        ctx.lineTo(-boss.radius * .28, -boss.radius * .38);
         ctx.closePath(); ctx.fill();
         ctx.shadowBlur = 0;
         ctx.strokeStyle = '#ffad72'; ctx.lineWidth = 2; ctx.stroke();
         ctx.fillStyle = '#d98561';
-        ctx.beginPath(); ctx.arc(0, 0, boss.radius * .42, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(0, -boss.radius * .9);
+        ctx.lineTo(boss.radius * .15, -boss.radius * .25);
+        ctx.lineTo(0, boss.radius * .18);
+        ctx.lineTo(-boss.radius * .15, -boss.radius * .25);
+        ctx.closePath(); ctx.fill();
         ctx.fillStyle = '#ffd685';
-        ctx.beginPath(); ctx.arc(0, 0, boss.radius * .2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(0, -boss.radius * .1, boss.radius * .12, boss.radius * .2, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ff9d67';
+        ctx.beginPath();
+        ctx.moveTo(-boss.radius * .27, boss.radius * .58);
+        ctx.lineTo(-boss.radius * .18, boss.radius * .86);
+        ctx.lineTo(-boss.radius * .08, boss.radius * .58);
+        ctx.moveTo(boss.radius * .27, boss.radius * .58);
+        ctx.lineTo(boss.radius * .18, boss.radius * .86);
+        ctx.lineTo(boss.radius * .08, boss.radius * .58);
+        ctx.fill();
         ctx.restore();
 
         const barWidth = Math.min(320, state.width - 40);
@@ -1326,18 +1482,62 @@
           ctx.restore();
         }
 
-        for (const grenade of boss.grenades) {
-          const progress = grenade.exploded ? 1 - grenade.timer / .45 : 0;
-          ctx.fillStyle = grenade.exploded ? `rgba(255, 118, 94, ${.25 * (1 - progress)})` : 'rgba(255, 205, 124, .035)';
-          ctx.strokeStyle = grenade.exploded ? '#ff765e' : 'rgba(255, 220, 145, .7)';
+        for (const circle of boss.circles) {
+          ctx.fillStyle = circle.hit ? 'rgba(255, 118, 94, .18)' : 'rgba(255, 196, 113, .06)';
+          ctx.strokeStyle = circle.hit ? '#ff765e' : circle.missileFired ? '#ffc06b' : '#f5d490';
           ctx.lineWidth = 2;
-          ctx.setLineDash(grenade.exploded ? [] : [7, 6]);
+          ctx.setLineDash([6, 5]);
           ctx.beginPath();
-          ctx.arc(grenade.x, grenade.y, grenade.radius * (grenade.exploded ? .55 + progress * .45 : 1), 0, Math.PI * 2);
+          ctx.arc(circle.x, circle.y, circle.radius, 0, Math.PI * 2);
           ctx.fill(); ctx.stroke();
           ctx.setLineDash([]);
-          ctx.fillStyle = grenade.exploded ? '#ff765e' : '#ffc06b';
-          ctx.beginPath(); ctx.arc(grenade.x, grenade.y, 7, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#ffc06b';
+          ctx.beginPath(); ctx.arc(circle.x, circle.y, 3, 0, Math.PI * 2); ctx.fill();
+        }
+
+        for (const missile of boss.missiles) {
+          const angle = Math.atan2(missile.targetY - missile.y, missile.targetX - missile.x);
+          ctx.save();
+          ctx.translate(missile.x, missile.y);
+          ctx.rotate(angle + Math.PI / 2);
+          ctx.fillStyle = '#ffc06b'; ctx.shadowColor = '#ff765e'; ctx.shadowBlur = 12;
+          ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(5, 6); ctx.lineTo(0, 3); ctx.lineTo(-5, 6); ctx.closePath(); ctx.fill();
+          ctx.restore();
+        }
+
+        for (const explosion of boss.explosions) {
+          const progress = 1 - explosion.timer / .65;
+          ctx.fillStyle = `rgba(255, 118, 94, ${.24 * (1 - progress)})`;
+          ctx.strokeStyle = '#ffb36b'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(explosion.x, explosion.y, explosion.radius * (.45 + progress * .55), 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+        }
+
+        for (const mine of boss.grenades) {
+          const progress = mine.exploded ? 1 - mine.timer / .45 : 0;
+          ctx.fillStyle = mine.exploded ? `rgba(255, 118, 94, ${.25 * (1 - progress)})` : 'rgba(255, 205, 124, .035)';
+          ctx.strokeStyle = mine.exploded ? '#ff765e' : 'rgba(255, 220, 145, .7)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash(mine.exploded ? [] : [7, 6]);
+          ctx.beginPath();
+          ctx.arc(mine.x, mine.y, mine.radius * (mine.exploded ? .55 + progress * .45 : 1), 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = mine.exploded ? '#ff765e' : '#ffc06b';
+          ctx.beginPath(); ctx.arc(mine.x, mine.y, 7, 0, Math.PI * 2); ctx.fill();
+        }
+
+        const core = boss.coreMine;
+        if (core) {
+          const progress = core.exploded ? 1 - core.timer / .45 : 0;
+          ctx.fillStyle = core.exploded ? `rgba(255, 92, 72, ${.3 * (1 - progress)})` : 'rgba(255, 118, 94, .04)';
+          ctx.strokeStyle = core.exploded ? '#ff765e' : '#ffc06b';
+          ctx.lineWidth = 3;
+          ctx.setLineDash(core.exploded ? [] : [9, 6]);
+          ctx.beginPath();
+          ctx.arc(core.x, core.y, core.radius * (core.exploded ? .55 + progress * .45 : 1), 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+          ctx.setLineDash([]);
         }
 
         ctx.save();
@@ -1461,6 +1661,9 @@
           if (state.selectedWeapon === 'missile') {
             fireMissiles();
             state.shotTimer = 1.15;
+          } else if (state.selectedWeapon === 'shred') {
+            fireShredBurst();
+            state.shotTimer = .65;
           } else {
             shoot();
             state.shotTimer = .19;
@@ -1560,7 +1763,7 @@
             enemy.shotTimer -= dt;
             if (enemy.shotTimer <= 0) {
               fireCarrierVolley(enemy);
-              enemy.shotTimer = 1.6;
+              enemy.shotTimer = 3.2;
             }
             enemy.mineTimer -= dt;
             if (enemy.mineTimer <= 0) {
