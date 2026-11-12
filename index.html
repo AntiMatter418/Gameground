@@ -227,7 +227,7 @@
     <footer class="footer">
       <div class="controls desktop-controls">
         <span class="control-group"><span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span></span>
-        <span>MOVE</span><span>CURSOR AIM</span><span class="key">SPACE</span><span>/</span><span class="key">LMB</span><span>FIRE</span><span class="key">E</span><span>DRONE</span>
+        <span>MOVE</span><span>CURSOR AIM</span><span class="key">SPACE</span><span>/</span><span class="key">LMB</span><span>FIRE</span><span class="key">E</span><span>DRONE</span><span class="key">N</span><span>/</span><span class="key">RMB</span><span>ALT</span>
       </div>
       <div class="touch-note">DRAG TO MOVE &nbsp;·&nbsp; AUTO FIRE</div>
       <div>XP <span id="xp-progress">0.00 / 1.00</span> &nbsp; SECTOR <span class="wave-label" id="wave">01</span></div>
@@ -281,10 +281,12 @@
         lives: 3, maxLives: 3, wave: 1, elapsed: 0, sectorElapsed: 0, sectorBase: 1, shotTimer: 0, spawnTimer: 0,
         bossCountdown: null, bossSpawned: false, boss: null, bossSector: 0, nextBossSector: 10,
         damageUpgrade: 0, speedUpgrade: 0, droneCapacity: 0, drones: [],
+        upgrades: [], levelUpOptions: [], secondaryCooldown: 0, teleportCooldown: 0, fractalTarget: null,
+        droneMode: 'hunt', droneModeIndex: 0,
         xp: 0, level: 1, xpToNextLevel: 1, levelsGained: 0, levelUpPaused: false,
         chargeBeamCharge: 0, chargeBeamShot: null,
         menuStep: 'ship', selectedShip: null, selectedWeapon: null, beamActive: false,
-        player: { x: 0, y: 0, radius: 13, speed: 265, droneTimer: 0, artilleryCharge: 0, invulnerable: 0 },
+        player: { x: 0, y: 0, radius: 13, speed: 265, droneTimer: 0, artilleryCharge: 0, invulnerable: 0, moving: false },
         bullets: [], enemyBullets: [], enemies: [], mines: [], pickups: [], drones: [], particles: [], stars: [],
         aim: { x: 0, y: 0 }, pointer: { x: 0, y: 0, active: false, touch: false },
         width: 0, height: 0, dpr: 1, lastTime: 0
@@ -422,6 +424,69 @@
         document.getElementById('xp-progress').textContent = `${state.xp.toFixed(2)} / ${state.xpToNextLevel.toFixed(2)} (LV ${state.level})`;
       }
 
+      function getAvailableLevelUpgrades() {
+        const owned = upgrade => state.upgrades.includes(upgrade);
+        const upgrades = [];
+        if (!owned('blazing-engines')) upgrades.push('blazing-engines');
+        if (!owned('high-calibre')) upgrades.push('high-calibre');
+        if (owned('blazing-engines')) {
+          if (!owned('plasma-generator')) upgrades.push('plasma-generator');
+          if (!owned('unstable-engines')) upgrades.push('unstable-engines');
+          if ((owned('plasma-generator') || owned('unstable-engines'))
+            && !owned('fractal-drive') && Math.random() < .12) upgrades.push('fractal-drive');
+        }
+        if (owned('high-calibre')) {
+          if (!owned('pulse-rounds')) upgrades.push('pulse-rounds');
+          if (!owned('carbon-rounds')) upgrades.push('carbon-rounds');
+        }
+        if ((owned('pulse-rounds') || owned('carbon-rounds')) && !owned('hidden-potential')) {
+          upgrades.push('hidden-potential');
+        }
+        if (!owned('drones')) upgrades.push('drones');
+        if (owned('drones')) {
+          if (!owned('drone-performance')) upgrades.push('drone-performance');
+          if (!owned('drone-control')) upgrades.push('drone-control');
+          if ((owned('drone-performance') || owned('drone-control')) && !owned('support-drones')) upgrades.push('support-drones');
+        }
+        for (let index = upgrades.length - 1; index > 0; index--) {
+          const swapIndex = Math.floor(Math.random() * (index + 1));
+          [upgrades[index], upgrades[swapIndex]] = [upgrades[swapIndex], upgrades[index]];
+        }
+        return [...upgrades.slice(0, 3), ...Array(Math.max(0, 3 - upgrades.length)).fill(null)];
+      }
+
+      function renderLevelUpChoices() {
+        const details = {
+          'blazing-engines': ['BLAZING ENGINES', 'MOVEMENT +15%', 'Increase movement speed by 15%.'],
+          'plasma-generator': ['PLASMA GENERATOR', 'MOVEMENT +5% / AURA', 'Move faster and damage enemies in a small radius while moving.'],
+          'unstable-engines': ['UNSTABLE ENGINES', 'SPEED +15% / HULL -1', 'Move and fire projectiles faster, but lose one maximum hull.'],
+          'fractal-drive': ['FRACTAL DRIVE', 'MOVEMENT +5% / SHIFT', 'Aim 250 units ahead and teleport there with a two-second cooldown.'],
+          'high-calibre': ['HIGH CALIBRE', 'DAMAGE +10% / SIZE +10%', 'Increase projectile damage and size by 10%.'],
+          'pulse-rounds': ['PULSE ROUNDS', 'DAMAGE +15% / SIZE +15%', 'Projectiles move 10% slower and deal 15% more damage.'],
+          'carbon-rounds': ['CARBON ROUNDS', '25% REPEAT CHANCE', 'Projectiles have a 25% chance to survive a kill.'],
+          'hidden-potential': ['HIDDEN POTENTIAL', 'SECONDARY / RIGHT CLICK / N', 'Unlock your weapon secondary ability with a cooldown.'],
+          drones: ['DRONES', '2 ORBITAL DRONES', 'Deploy two allied drones. Engineers start with two additional drones.'],
+          'drone-performance': ['DRONE PERFORMANCE', 'ATTACK SPEED +15%', 'Increase your drones attack speed by 15%.'],
+          'drone-control': ['DRONE CONTROL', 'SENTRY MODE / F', 'Unlock a mode that sends drones away from you to hold position.'],
+          'support-drones': ['SUPPORT DRONES', '+1 DRONE / SUPPORT MODE', 'Add a drone and unlock fast, distant orbiting with projectile interception.']
+        };
+        state.levelUpOptions = getAvailableLevelUpgrades();
+        levelOptions.innerHTML = '';
+        for (const upgrade of state.levelUpOptions) {
+          const button = document.createElement('button');
+          button.className = 'option-card';
+          if (!upgrade) {
+            button.disabled = true;
+            button.innerHTML = '<span class="option-name">NULL</span><span class="option-type">UNAVAILABLE</span><span class="option-description">No upgrade available.</span>';
+          } else {
+            const [name, type, description] = details[upgrade];
+            button.dataset.levelUpgrade = upgrade;
+            button.innerHTML = `<span class="option-name">${name}</span><span class="option-type">${type}</span><span class="option-description">${description}</span>`;
+          }
+          levelOptions.append(button);
+        }
+      }
+
       function showLevelUp() {
         state.levelUpPaused = true;
         state.menuStep = 'levelup';
@@ -435,19 +500,7 @@
         document.getElementById('eyebrow').textContent = `LEVEL ${state.level} / UPGRADE AVAILABLE`;
         document.getElementById('headline').textContent = 'CHOOSE AN UPGRADE';
         document.getElementById('subtitle').textContent = `XP ${state.xp.toFixed(2)} / ${state.xpToNextLevel.toFixed(2)}`;
-        levelOptions.innerHTML = '';
-        const upgrades = [
-          { id: 'hull', name: 'REINFORCED HULL', type: '+1 MAX HP', description: 'Increase maximum hull and restore one hull point.' },
-          { id: 'damage', name: 'HOT LOAD', type: '+1 DAMAGE', description: 'Increase damage dealt by your weapons.' },
-          { id: 'speed', name: 'AFTERBURNER', type: '+10% SPEED', description: 'Increase ship movement speed.' }
-        ];
-        for (const upgrade of upgrades) {
-          const button = document.createElement('button');
-          button.className = 'option-card';
-          button.dataset.levelUpgrade = upgrade.id;
-          button.innerHTML = `<span class="option-name">${upgrade.name}</span><span class="option-type">${upgrade.type}</span><span class="option-description">${upgrade.description}</span>`;
-          levelOptions.append(button);
-        }
+        renderLevelUpChoices();
         overlay.classList.remove('hidden');
       }
 
@@ -469,19 +522,27 @@
       }
 
       function chooseLevelUpgrade(upgrade) {
-        if (!state.levelUpPaused) return;
-        if (upgrade === 'hull') {
+        if (!state.levelUpPaused || !state.levelUpOptions.includes(upgrade)) return;
+        state.upgrades.push(upgrade);
+        if (upgrade === 'blazing-engines') {
+          state.player.speed *= 1.15;
+        } else if (upgrade === 'plasma-generator') {
+          state.player.speed *= 1.05;
+        } else if (upgrade === 'unstable-engines') {
+          state.player.speed *= 1.15;
+          state.maxLives = Math.max(1, state.maxLives - 1);
+          state.lives = Math.min(state.lives, state.maxLives);
+        } else if (upgrade === 'fractal-drive') {
+          state.player.speed *= 1.05;
+        } else if (upgrade === 'drones') {
+          addCompanionDrones(2);
+        } else if (upgrade === 'support-drones') {
+          addCompanionDrones(1);
+        } else if (upgrade === 'hull') {
           state.maxLives++;
           state.lives++;
-          paintLives();
-        } else if (upgrade === 'damage') {
-          state.damageUpgrade++;
-        } else if (upgrade === 'speed') {
-          state.speedUpgrade++;
-          state.player.speed *= 1.1;
-        } else {
-          return;
         }
+        paintLives();
 
         state.levelUpPaused = false;
         overlay.classList.add('hidden');
@@ -667,16 +728,66 @@
         });
       }
 
+      function addCompanionDrones(count) {
+        const total = state.drones.length + count;
+        for (let index = 0; index < count; index++) {
+          const droneIndex = state.drones.length;
+          const angle = state.elapsed + droneIndex * Math.PI * 2 / Math.max(1, total);
+          state.drones.push({
+            x: state.player.x + Math.cos(angle) * 55,
+            y: state.player.y + Math.sin(angle) * 45,
+            hp: 3, maxHp: 3, fireTimer: .2, contactTimer: 0,
+            anchorX: null, anchorY: null
+          });
+        }
+        if (state.droneMode === 'sentry') setSentryDroneAnchors();
+      }
+
+      function getDroneModes() {
+        const modes = ['hunt'];
+        if (state.upgrades.includes('drone-control')) modes.push('sentry');
+        if (state.upgrades.includes('support-drones')) modes.push('support');
+        return modes;
+      }
+
+      function setSentryDroneAnchors() {
+        const count = Math.max(1, state.drones.length);
+        state.drones.forEach((drone, index) => {
+          const angle = state.elapsed + index * Math.PI * 2 / count;
+          drone.anchorX = Math.max(20, Math.min(state.width - 20, state.player.x + Math.cos(angle) * 145));
+          drone.anchorY = Math.max(20, Math.min(state.height - 20, state.player.y + Math.sin(angle) * 115));
+        });
+      }
+
+      function switchDroneMode() {
+        if (!state.drones.length) return false;
+        const modes = getDroneModes();
+        state.droneModeIndex = (state.droneModeIndex + 1) % modes.length;
+        state.droneMode = modes[state.droneModeIndex];
+        if (state.droneMode === 'sentry') setSentryDroneAnchors();
+        else state.drones.forEach(drone => { drone.anchorX = null; drone.anchorY = null; });
+        return true;
+      }
+
       function updateDrones(dt) {
         state.drones.forEach((drone, index) => {
           const target = nearestEnemy(drone.x, drone.y);
-          const angle = state.elapsed * .7 + index * Math.PI;
-          const goalX = target ? target.x + Math.cos(angle) * 58 : drone.x;
-          const goalY = target ? target.y + Math.sin(angle) * 46 : drone.y;
+          const supportMode = state.droneMode === 'support';
+          const angle = state.elapsed * (supportMode ? 4 : .7) + index * Math.PI * 2 / Math.max(1, state.drones.length);
+          let goalX = target ? target.x + Math.cos(angle) * 58 : drone.x;
+          let goalY = target ? target.y + Math.sin(angle) * 46 : drone.y;
+          if (state.droneMode === 'sentry') {
+            goalX = drone.anchorX ?? drone.x;
+            goalY = drone.anchorY ?? drone.y;
+          } else if (supportMode) {
+            goalX = state.player.x + Math.cos(angle) * 120;
+            goalY = state.player.y + Math.sin(angle) * 85;
+          }
           let moveX = goalX - drone.x;
           let moveY = goalY - drone.y;
           const hostiles = state.boss ? [...state.enemies, state.boss] : state.enemies;
           for (const hostile of hostiles) {
+            if (state.droneMode === 'sentry') break;
             const dx = hostile.x - drone.x;
             const dy = hostile.y - drone.y;
             const distance = Math.hypot(dx, dy) || 1;
@@ -687,8 +798,10 @@
             }
           }
           const moveLength = Math.hypot(moveX, moveY) || 1;
-          drone.x += moveX / moveLength * 190 * dt;
-          drone.y += moveY / moveLength * 190 * dt;
+          const movementSpeed = state.droneMode === 'sentry' ? 190 : supportMode ? 280 : 190;
+          const moveStep = Math.min(moveLength, movementSpeed * dt);
+          drone.x += moveX / moveLength * moveStep;
+          drone.y += moveY / moveLength * moveStep;
           drone.x = Math.max(12, Math.min(state.width - 12, drone.x));
           drone.y = Math.max(12, Math.min(state.height - 12, drone.y));
           drone.contactTimer -= dt;
@@ -702,17 +815,81 @@
             }
           }
 
+          if (supportMode) {
+            for (const bullet of state.enemyBullets) {
+              if (!bullet.expired && Math.hypot(bullet.x - drone.x, bullet.y - drone.y) < 12 + bullet.radius) {
+                bullet.expired = true;
+                burst(bullet.x, bullet.y, '#9be8f2', 4);
+              }
+            }
+          }
+
           drone.fireTimer -= dt;
           if (target && drone.fireTimer <= 0) {
             const intercept = predictEnemyPosition(target, drone.x, drone.y, 360);
             const shotAngle = Math.atan2(intercept.y - drone.y, intercept.x - drone.x);
             state.bullets.push({ x: drone.x, y: drone.y,
               vx: Math.cos(shotAngle) * 360, vy: Math.sin(shotAngle) * 360,
-              damage: 1 + state.damageUpgrade, radius: 2.5, droneShot: true });
-            drone.fireTimer = .65;
+              damage: (1 + state.damageUpgrade) * (supportMode ? 1.5 : 1), radius: 2.5, droneShot: true });
+            const rateBonus = state.upgrades.includes('drone-performance') ? 1.15 : 1;
+            drone.fireTimer = .65 / rateBonus * (supportMode ? 2 : 1);
           }
         });
         state.drones = state.drones.filter(drone => drone.hp > 0);
+      }
+
+      function weaponDamageMultiplier() {
+        return (state.upgrades.includes('high-calibre') ? 1.1 : 1)
+          * (state.upgrades.includes('pulse-rounds') ? 1.15 : 1);
+      }
+
+      function weaponSizeMultiplier() {
+        return (state.upgrades.includes('high-calibre') ? 1.1 : 1)
+          * (state.upgrades.includes('pulse-rounds') ? 1.15 : 1);
+      }
+
+      function applyProjectileUpgrades(bullet) {
+        if (bullet.upgradesApplied) return;
+        let speedMultiplier = state.upgrades.includes('unstable-engines') ? 1.1 : 1;
+        let damageMultiplier = state.upgrades.includes('high-calibre') ? 1.1 : 1;
+        let sizeMultiplier = state.upgrades.includes('high-calibre') ? 1.1 : 1;
+        if (state.upgrades.includes('pulse-rounds')) {
+          speedMultiplier *= .9;
+          damageMultiplier *= 1.15;
+          sizeMultiplier *= 1.15;
+        }
+        bullet.vx *= speedMultiplier;
+        bullet.vy *= speedMultiplier;
+        if (bullet.speed) bullet.speed *= speedMultiplier;
+        if (bullet.damage !== undefined) bullet.damage *= damageMultiplier;
+        if (bullet.radius !== undefined) bullet.radius *= sizeMultiplier;
+        bullet.upgradesApplied = true;
+      }
+
+      function updatePlasmaGenerator(dt) {
+        if (!state.upgrades.includes('plasma-generator') || !state.player.moving) return;
+        const radius = 38;
+        for (const enemy of state.enemies) {
+          if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < enemy.radius + radius) {
+            damageEnemy(enemy, .75 * weaponDamageMultiplier() * dt);
+          }
+        }
+        if (state.boss && Math.hypot(state.boss.x - state.player.x, state.boss.y - state.player.y) < state.boss.radius + radius) {
+          damageBoss(.75 * weaponDamageMultiplier() * dt);
+        }
+      }
+
+      function updateFractalDrive(dt) {
+        state.teleportCooldown = Math.max(0, state.teleportCooldown - dt);
+        if (!state.upgrades.includes('fractal-drive')) {
+          state.fractalTarget = null;
+          return;
+        }
+        const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        state.fractalTarget = {
+          x: Math.max(20, Math.min(state.width - 20, state.player.x + Math.cos(angle) * 250)),
+          y: Math.max(20, Math.min(state.height - 20, state.player.y + Math.sin(angle) * 250))
+        };
       }
 
       function damageEnemy(enemy, damage, impactX, impactY) {
@@ -745,6 +922,18 @@
         state.speedUpgrade = 0;
         state.droneCapacity = 0;
         state.drones = [];
+        state.upgrades = [];
+        state.levelUpOptions = [];
+        state.secondaryCooldown = 0;
+        state.teleportCooldown = 0;
+        state.fractalTarget = null;
+        state.droneMode = 'hunt';
+        state.droneModeIndex = 0;
+        state.upgrades = [];
+        state.levelUpOptions = [];
+        state.secondaryCooldown = 0;
+        state.teleportCooldown = 0;
+        state.fractalTarget = null;
         state.xp = 0;
         state.level = 1;
         state.xpToNextLevel = 1;
@@ -768,6 +957,7 @@
         state.bossSpawned = false;
         state.player.x = state.width / 2;
         state.player.y = state.height * .78;
+        if (state.selectedShip === 'engineer') addCompanionDrones(2);
         state.player.speed = ship.speed;
         state.player.radius = ship.radius;
         state.player.droneTimer = .35;
@@ -1315,6 +1505,33 @@
           vx: directionX * 22, vy: directionY * 22, life: .12, maxLife: .12, size: 4, color: '#c9ef77' });
       }
 
+      function fireSecondaryAbility() {
+        if (!state.upgrades.includes('hidden-potential') || state.secondaryCooldown > 0) return false;
+        const abilities = {
+          standard: { count: 16, damage: 2, speed: 350 },
+          beam: { count: 12, damage: 1.5, speed: 320 },
+          missile: { count: 6, damage: 2.5, speed: 230, missile: true },
+          shred: { count: 24, damage: .6, speed: 330 },
+          chargebeam: { count: 32, damage: .6, speed: 360 }
+        };
+        const ability = abilities[state.selectedWeapon] || abilities.standard;
+        const rotation = Math.random() * Math.PI * 2;
+        for (let index = 0; index < ability.count; index++) {
+          const angle = rotation + index * Math.PI * 2 / ability.count;
+          state.bullets.push({
+            x: state.player.x, y: state.player.y,
+            vx: Math.cos(angle) * ability.speed, vy: Math.sin(angle) * ability.speed,
+            speed: ability.missile ? ability.speed : undefined,
+            age: ability.missile ? 0 : undefined,
+            lifetime: ability.missile ? 4 : undefined,
+            missile: ability.missile || false, secondary: true,
+            damage: ability.damage, radius: ability.missile ? 5 : 3
+          });
+        }
+        state.secondaryCooldown = 8;
+        return true;
+      }
+
       function fireShredBurst() {
         const baseAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
         for (let index = 0; index < 8; index++) {
@@ -1337,7 +1554,7 @@
         const originY = origin.y;
         state.chargeBeamShot = {
           x: originX, y: originY, angle, charge,
-          damageRate: chargeBeamDamageRate(charge) * charge,
+          damageRate: chargeBeamDamageRate(charge) * charge * weaponDamageMultiplier(),
           timer: 1
         };
 
@@ -1382,7 +1599,9 @@
           const distance = Math.hypot(dx, dy);
           const targetAngle = Math.atan2(dy, dx);
           const difference = Math.atan2(Math.sin(targetAngle - angle), Math.cos(targetAngle - angle));
-          if (distance <= coneLength && Math.abs(difference) <= halfAngle) damageEnemy(enemy, .1 * dt);
+          if (distance <= coneLength && Math.abs(difference) <= halfAngle) {
+            damageEnemy(enemy, .1 * weaponDamageMultiplier() * dt);
+          }
         }
         if (state.boss) {
           const dx = state.boss.x - origin.x;
@@ -1390,7 +1609,9 @@
           const distance = Math.hypot(dx, dy);
           const targetAngle = Math.atan2(dy, dx);
           const difference = Math.atan2(Math.sin(targetAngle - angle), Math.cos(targetAngle - angle));
-          if (distance <= coneLength + state.boss.radius && Math.abs(difference) <= halfAngle) damageBoss(.1 * dt);
+          if (distance <= coneLength + state.boss.radius && Math.abs(difference) <= halfAngle) {
+            damageBoss(.1 * weaponDamageMultiplier() * dt);
+          }
         }
       }
 
@@ -1797,6 +2018,8 @@
           if (state.bossCountdown <= 0) spawnBoss();
         }
 
+        const movementStartX = state.player.x;
+        const movementStartY = state.player.y;
         let dx = 0, dy = 0;
         if (keys.has('ArrowLeft') || keys.has('a')) dx--;
         if (keys.has('ArrowRight') || keys.has('d')) dx++;
@@ -1811,7 +2034,12 @@
         }
         state.player.x = Math.max(18, Math.min(state.width - 18, state.player.x));
         state.player.y = Math.max(20, Math.min(state.height - 20, state.player.y));
+        state.player.moving = Math.hypot(state.player.x - movementStartX, state.player.y - movementStartY) > .1;
         state.player.invulnerable = Math.max(0, state.player.invulnerable - dt);
+        state.secondaryCooldown = Math.max(0, state.secondaryCooldown - dt);
+        updateFractalDrive(dt);
+        updatePlasmaGenerator(dt);
+        if (state.levelUpPaused) return;
 
         const firing = keys.has(' ') || state.pointer.active;
         if (state.selectedWeapon === 'chargebeam') {
@@ -1839,7 +2067,7 @@
             const nearestX = state.player.x + directionX * alongBeam;
             const nearestY = state.player.y + directionY * alongBeam;
             if (Math.hypot(enemy.x - nearestX, enemy.y - nearestY) < enemy.radius + 3) {
-              damageEnemy(enemy, .75 * (1 + state.damageUpgrade) * dt);
+              damageEnemy(enemy, .75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
             }
           }
           if (state.boss) {
@@ -1850,7 +2078,7 @@
               const nearestX = state.player.x + directionX * alongBeam;
               const nearestY = state.player.y + directionY * alongBeam;
               if (Math.hypot(state.boss.x - nearestX, state.boss.y - nearestY) < state.boss.radius + 3) {
-                damageBoss(.75 * (1 + state.damageUpgrade) * dt);
+                damageBoss(.75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
               }
             }
           }
@@ -1895,6 +2123,7 @@
         }
 
         for (const bullet of state.bullets) {
+          applyProjectileUpgrades(bullet);
           if (bullet.missile) {
             bullet.age += dt;
             if (bullet.age >= bullet.lifetime) {
@@ -2060,8 +2289,11 @@
             if (Math.hypot(bullet.x - enemy.x, bullet.y - enemy.y) < enemy.radius + bullet.radius) {
               const impactX = bullet.x;
               const impactY = bullet.y;
-              bullet.y = -100;
-              damageEnemy(enemy, bullet.damage || 1, impactX, impactY);
+              const damage = bullet.damage || 1;
+              const killsEnemy = enemy.hp <= damage;
+              const survivesKill = killsEnemy && state.upgrades.includes('carbon-rounds') && Math.random() < .25;
+              if (!survivesKill) bullet.y = -100;
+              damageEnemy(enemy, damage, impactX, impactY);
               if (state.levelUpPaused) return;
               break;
             }
@@ -2103,13 +2335,13 @@
           ctx.lineCap = 'round';
           ctx.shadowColor = '#46c9ff'; ctx.shadowBlur = 24;
           ctx.strokeStyle = 'rgba(57, 178, 255, .72)';
-          ctx.lineWidth = 10 + beam.charge * 3;
+          ctx.lineWidth = (10 + beam.charge * 3) * weaponSizeMultiplier();
           ctx.beginPath();
           ctx.moveTo(beam.x, beam.y);
           ctx.lineTo(beam.x + Math.cos(beam.angle) * length, beam.y + Math.sin(beam.angle) * length);
           ctx.stroke();
           ctx.strokeStyle = '#d7f6ff';
-          ctx.lineWidth = 3 + beam.charge;
+          ctx.lineWidth = (3 + beam.charge) * weaponSizeMultiplier();
           ctx.beginPath();
           ctx.moveTo(beam.x, beam.y);
           ctx.lineTo(beam.x + Math.cos(beam.angle) * length, beam.y + Math.sin(beam.angle) * length);
@@ -2126,7 +2358,7 @@
         if (state.beamActive) {
           const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
           ctx.strokeStyle = '#96ffe2'; ctx.shadowColor = '#56e1c4'; ctx.shadowBlur = 16;
-          ctx.lineWidth = 4; ctx.lineCap = 'round';
+          ctx.lineWidth = 4 * weaponSizeMultiplier(); ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(state.player.x, state.player.y);
           ctx.lineTo(state.player.x + Math.cos(angle) * 150, state.player.y + Math.sin(angle) * 150);
@@ -2138,6 +2370,8 @@
             ctx.save();
             ctx.translate(bullet.x, bullet.y);
             ctx.rotate(angle + Math.PI / 2);
+            const missileScale = (bullet.radius || 5) / 5;
+            ctx.scale(missileScale, missileScale);
             ctx.fillStyle = '#ffb36b'; ctx.shadowColor = '#ff765e'; ctx.shadowBlur = 12;
             ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(4, 5); ctx.lineTo(0, 3); ctx.lineTo(-4, 5); ctx.closePath(); ctx.fill();
             ctx.restore();
@@ -2145,7 +2379,7 @@
           }
           ctx.strokeStyle = bullet.chargeShard ? '#a7edff' : '#d8ff96';
           ctx.shadowColor = bullet.chargeShard ? '#39b6ff' : '#b7ed69'; ctx.shadowBlur = bullet.chargeShard ? 14 : 12;
-          ctx.lineWidth = 3; ctx.lineCap = 'round';
+          ctx.lineWidth = Math.max(2, bullet.radius * 1.2); ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(bullet.x - Math.cos(angle) * 7, bullet.y - Math.sin(angle) * 7);
           ctx.lineTo(bullet.x + Math.cos(angle) * 5, bullet.y + Math.sin(angle) * 5);
@@ -2183,6 +2417,32 @@
         if (state.player.invulnerable <= 0 || Math.floor(state.player.invulnerable * 12) % 2 === 0) {
           if (state.selectedShip === 'engineer') dronePositions().forEach(drawDrone);
           drawShip(state.player.x, state.player.y, shipAngle);
+        }
+        if (state.upgrades.includes('plasma-generator') && state.player.moving) {
+          ctx.fillStyle = 'rgba(255, 143, 88, .08)';
+          ctx.strokeStyle = 'rgba(255, 177, 115, .45)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(state.player.x, state.player.y, 38, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        if (state.fractalTarget) {
+          ctx.save();
+          ctx.globalAlpha = state.teleportCooldown > 0 ? .1 : .24;
+          ctx.strokeStyle = '#b7f4ff'; ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 4]);
+          ctx.beginPath(); ctx.arc(state.fractalTarget.x, state.fractalTarget.y, 12, 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(state.fractalTarget.x - 7, state.fractalTarget.y); ctx.lineTo(state.fractalTarget.x + 7, state.fractalTarget.y);
+          ctx.moveTo(state.fractalTarget.x, state.fractalTarget.y - 7); ctx.lineTo(state.fractalTarget.x, state.fractalTarget.y + 7);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (state.upgrades.includes('hidden-potential')) {
+          ctx.fillStyle = state.secondaryCooldown > 0 ? '#829094' : '#c9ef77';
+          ctx.font = '500 8px "DM Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(state.secondaryCooldown > 0 ? `ALT ${state.secondaryCooldown.toFixed(1)}S` : 'ALT READY',
+            state.player.x, Math.min(state.height - 8, state.player.y + state.player.radius + 15));
         }
         if (state.selectedWeapon === 'chargebeam' && state.chargeBeamCharge > 0) {
           const aimAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
@@ -2232,12 +2492,18 @@
 
       canvas.addEventListener('pointerdown', event => {
         if (!state.running) return;
-        if (event.button !== 0) return;
-        canvas.setPointerCapture(event.pointerId);
         const position = pointerPosition(event);
         state.aim = position;
+        if (event.button === 2) {
+          event.preventDefault();
+          fireSecondaryAbility();
+          return;
+        }
+        if (event.button !== 0) return;
+        canvas.setPointerCapture(event.pointerId);
         Object.assign(state.pointer, position, { active: true, touch: event.pointerType !== 'mouse' });
       });
+      canvas.addEventListener('contextmenu', event => event.preventDefault());
       canvas.addEventListener('pointermove', event => {
         const position = pointerPosition(event);
         state.aim = position;
@@ -2251,6 +2517,12 @@
         if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) event.preventDefault();
         keys.add(key);
         if (key === 'e' && state.running) deployDrone();
+        if (key === 'n' && state.running && !event.repeat) fireSecondaryAbility();
+        if (key === 'Shift' && state.running && !event.repeat && state.fractalTarget && state.teleportCooldown <= 0) {
+          state.player.x = state.fractalTarget.x;
+          state.player.y = state.fractalTarget.y;
+          state.teleportCooldown = 2;
+        }
         if (key === 'p' && state.running && !event.repeat) {
           state.wave++;
           state.sectorBase = state.wave;
