@@ -265,7 +265,7 @@
         }
       })();
       const unlockedWeapons = Array.isArray(savedWeapons)
-        ? savedWeapons.filter(weapon => weapon === 'shred' || weapon === 'chargebeam')
+        ? savedWeapons.filter(weapon => ['shred', 'chargebeam', 'grenade', 'gatling', 'flares', 'entropy'].includes(weapon))
         : [];
       const shipStats = {
         scout: { speed: 370, hull: 3, radius: 11 },
@@ -287,7 +287,9 @@
         chargeBeamCharge: 0, chargeBeamShot: null,
         menuStep: 'ship', selectedShip: null, selectedWeapon: null, beamActive: false,
         player: { x: 0, y: 0, radius: 13, speed: 265, droneTimer: 0, artilleryCharge: 0, invulnerable: 0, moving: false },
-        bullets: [], enemyBullets: [], enemies: [], mines: [], pickups: [], drones: [], particles: [], stars: [],
+        bullets: [], grenades: [], grenadeAreas: [], tracers: [], flares: [], flareTargets: [], flareMissiles: [],
+        flareMissileQueue: [], flareMissileTimer: 0,
+        entropyAura: null, enemyBullets: [], enemies: [], mines: [], pickups: [], drones: [], particles: [], stars: [],
         aim: { x: 0, y: 0 }, pointer: { x: 0, y: 0, active: false, touch: false },
         width: 0, height: 0, dpr: 1, lastTime: 0
       };
@@ -376,7 +378,11 @@
           beam: ['BEAM', '150 UNIT RANGE', 'Low damage, continuous contact burn.'],
           missile: ['MISSILES', 'HOMING SALVO', 'Four rockets launch backward, then seek targets.'],
           shred: ['SHRED', '8-ROUND CONE', 'A burst of eight low-damage shots with varied speed.'],
-          chargebeam: ['CHARGE BEAM', 'CHARGE / RELEASE', 'Hold to charge a piercing beam and release radial energy shards.']
+          chargebeam: ['CHARGE BEAM', 'CHARGE / RELEASE', 'Hold to charge a piercing beam and release radial energy shards.'],
+          grenade: ['GRENADE', 'TRIPLE EXPLOSIVE', 'Launch three grenades that burst into lingering damage zones.'],
+          gatling: ['GATLING TRACERS', 'HOMING BEAMS', 'Rapidly fire slow-turning homing beams that hit once.'],
+          flares: ['FLARES', 'TARGETED MISSILES', 'Flares mark targets for a sequential missile strike.'],
+          entropy: ['ENTROPY SIPHON', 'GROWING AURA', 'Place a damaging aura that grows stronger and larger with each kill.']
         };
         weaponOptions.innerHTML = '';
         for (const weapon of state.ownedWeapons) {
@@ -407,7 +413,11 @@
           { id: 'heal', name: 'HULL REPAIR', type: 'RESTORE 1 HP', description: 'Repair one hull point.', cost: 2, available: state.lives < state.maxLives },
           { id: 'artillery', name: 'ARTILLERY VESSEL', type: 'PERMANENT SHIP UNLOCK', description: 'Unlock its triple homing-charge attack for future runs.', cost: 18, available: !state.ownedShips.includes('artillery') },
           { id: 'shred', name: 'SHRED', type: 'PERMANENT WEAPON UNLOCK', description: 'Unlock an eight-shot cone burst for future runs.', cost: 22, available: !state.ownedWeapons.includes('shred') },
-          { id: 'chargebeam', name: 'CHARGE BEAM', type: 'PERMANENT WEAPON UNLOCK', description: 'Charge a blue beam and release radial shards.', cost: 28, available: !state.ownedWeapons.includes('chargebeam') }
+          { id: 'chargebeam', name: 'CHARGE BEAM', type: 'PERMANENT WEAPON UNLOCK', description: 'Charge a blue beam and release radial shards.', cost: 28, available: !state.ownedWeapons.includes('chargebeam') },
+          { id: 'grenade', name: 'GRENADE', type: 'PERMANENT WEAPON UNLOCK', description: 'Launch three grenades that burst into lingering damage zones.', cost: 22, available: !state.ownedWeapons.includes('grenade') },
+          { id: 'gatling', name: 'GATLING TRACERS', type: 'PERMANENT WEAPON UNLOCK', description: 'Rapidly fire slow-turning homing beams that hit once.', cost: 26, available: !state.ownedWeapons.includes('gatling') },
+          { id: 'flares', name: 'FLARES', type: 'PERMANENT WEAPON UNLOCK', description: 'Mark targets with flares for a sequential missile strike.', cost: 30, available: !state.ownedWeapons.includes('flares') },
+          { id: 'entropy', name: 'ENTROPY SIPHON', type: 'PERMANENT WEAPON UNLOCK', description: 'Place an aura that grows stronger and larger with each kill.', cost: 34, available: !state.ownedWeapons.includes('entropy') }
         ];
         shopOptions.innerHTML = '';
         for (const item of items) {
@@ -430,6 +440,29 @@
         if (!owned('blazing-engines')) upgrades.push('blazing-engines');
         if (!owned('high-calibre')) upgrades.push('high-calibre');
         if (!owned('drones')) upgrades.push('drones');
+        if (!owned('reinforced-hull')) upgrades.push('reinforced-hull');
+        if (owned('reinforced-hull')) {
+          if (!owned('reactive-plating')) upgrades.push('reactive-plating');
+          if (!owned('field-repair') && state.lives < state.maxLives) upgrades.push('field-repair');
+        }
+        if (!owned('targeting-array')) upgrades.push('targeting-array');
+        if (owned('targeting-array')) {
+          if (!owned('accelerator-rounds')) upgrades.push('accelerator-rounds');
+          if (!owned('piercing-rounds')) upgrades.push('piercing-rounds');
+        }
+        if (!owned('salvage-protocol')) upgrades.push('salvage-protocol');
+        if (owned('salvage-protocol')) {
+          if (!owned('magnetic-recovery')) upgrades.push('magnetic-recovery');
+          if (!owned('experience-matrix')) upgrades.push('experience-matrix');
+        }
+        if (!owned('capacitor-grid')) upgrades.push('capacitor-grid');
+        if (owned('capacitor-grid')) {
+          if (!owned('redline-circuit')) upgrades.push('redline-circuit');
+          if (!owned('quick-charging')) upgrades.push('quick-charging');
+        }
+        if (!owned('volatile-payload')) upgrades.push('volatile-payload');
+        if (owned('volatile-payload') && !owned('chain-reaction')) upgrades.push('chain-reaction');
+        if (owned('chain-reaction') && !owned('wide-detonation')) upgrades.push('wide-detonation');
         if (owned('blazing-engines')) {
           if (!owned('plasma-generator')) upgrades.push('plasma-generator');
           if (!owned('unstable-engines')) upgrades.push('unstable-engines');
@@ -470,7 +503,22 @@
           drones: ['DRONES', '+2 ORBITAL DRONES', 'Add two autonomous orbital attack drones.'],
           'drone-performance': ['DRONE PERFORMANCE', 'ATTACK SPEED +15%', 'Increase orbital drone attack speed by 15%.'],
           'drone-control': ['DRONE CONTROL', 'F / STATIONARY MODE', 'Unlock a mode that moves drones away from you and parks them; they deal 15% more damage in this mode.'],
-          'support-drones': ['SUPPORT DRONES', '+1 DRONE / F MODE', 'Add a drone and unlock a wider, faster orbit that fires slower and destroys enemy projectiles on contact.']
+          'support-drones': ['SUPPORT DRONES', '+1 DRONE / F MODE', 'Add a drone and unlock a wider, faster orbit that fires slower and destroys enemy projectiles on contact.'],
+          'reinforced-hull': ['REINFORCED HULL', 'MAX HULL +1', 'Increase maximum hull and restore one hull point.'],
+          'reactive-plating': ['REACTIVE PLATING', 'HIT GRACE +0.5S', 'Remain invulnerable for longer after taking a hit.'],
+          'field-repair': ['FIELD REPAIR', 'RESTORE 1 HULL', 'Repair one hull point. Offered only while damaged.'],
+          'targeting-array': ['TARGETING ARRAY', 'DAMAGE +10%', 'Increase weapon damage by 10%.'],
+          'accelerator-rounds': ['ACCELERATOR ROUNDS', 'PROJECTILE SPEED +10%', 'Increase projectile speed by 10%.'],
+          'piercing-rounds': ['PIERCING ROUNDS', 'PIERCE +1 TARGET', 'Projectiles can pass through one additional enemy.'],
+          'salvage-protocol': ['SALVAGE PROTOCOL', 'PICKUPS +1 CREDIT', 'Each credit pickup grants one additional credit.'],
+          'magnetic-recovery': ['MAGNETIC RECOVERY', 'PICKUP RANGE +100', 'Nearby credit pickups drift toward your ship.'],
+          'experience-matrix': ['EXPERIENCE MATRIX', 'XP +15%', 'Gain 15% more experience from enemy and boss kills.'],
+          'capacitor-grid': ['CAPACITOR GRID', 'FIRE RATE +11%', 'Reduce primary weapon firing intervals by 10%.'],
+          'redline-circuit': ['REDLINE CIRCUIT', 'FIRE RATE +18% / DAMAGE -10%', 'Fire faster, but reduce weapon damage by 10%.'],
+          'quick-charging': ['QUICK CHARGING', 'CHARGE RATE +20%', 'Charge the charge beam 20% faster.'],
+          'volatile-payload': ['VOLATILE PAYLOAD', 'DAMAGE +15% / SPEED -10%', 'Projectiles deal 15% more damage but move 10% slower.'],
+          'chain-reaction': ['CHAIN REACTION', 'KILL BLAST / 55 RADIUS', 'Projectile kills blast nearby enemies for 35% of the killing shot damage.'],
+          'wide-detonation': ['WIDE DETONATION', 'BLAST RADIUS +35', 'Expand chain reaction blasts from 55 to 90 units.']
         };
         state.levelUpOptions = getAvailableLevelUpgrades();
         levelOptions.innerHTML = '';
@@ -518,6 +566,7 @@
 
       function awardExperience(amount, deferLevelUp = false) {
         if (amount <= 0) return;
+        if (state.upgrades.includes('experience-matrix')) amount *= 1.15;
         state.xp += amount;
         updateXpDisplay();
         if (!deferLevelUp) beginLevelUp();
@@ -539,6 +588,11 @@
         } else if (upgrade === 'hull') {
           state.maxLives++;
           state.lives++;
+        } else if (upgrade === 'reinforced-hull') {
+          state.maxLives++;
+          state.lives++;
+        } else if (upgrade === 'field-repair') {
+          state.lives = Math.min(state.maxLives, state.lives + 1);
         }
         paintLives();
 
@@ -565,13 +619,12 @@
       }
 
       function purchase(item) {
-        const costs = { heal: 2, artillery: 18, shred: 22, chargebeam: 28 };
+        const costs = { heal: 2, artillery: 18, shred: 22, chargebeam: 28, grenade: 22, gatling: 26, flares: 30, entropy: 34 };
         const cost = costs[item];
         if (!cost || state.credits < cost) return;
         if (item === 'heal' && state.lives >= state.maxLives) return;
         if (item === 'artillery' && state.ownedShips.includes('artillery')) return;
-        if (item === 'shred' && state.ownedWeapons.includes('shred')) return;
-        if (item === 'chargebeam' && state.ownedWeapons.includes('chargebeam')) return;
+        if (state.ownedWeapons.includes(item)) return;
 
         state.credits -= cost;
         if (item === 'heal') state.lives++;
@@ -579,12 +632,8 @@
           state.ownedShips.push('artillery');
           localStorage.setItem('starfall-ships', JSON.stringify(state.ownedShips));
         }
-        if (item === 'shred') {
-          state.ownedWeapons.push('shred');
-          localStorage.setItem('starfall-weapons', JSON.stringify(state.ownedWeapons));
-        }
-        if (item === 'chargebeam') {
-          state.ownedWeapons.push('chargebeam');
+        if (['shred', 'chargebeam', 'grenade', 'gatling', 'flares', 'entropy'].includes(item)) {
+          state.ownedWeapons.push(item);
           localStorage.setItem('starfall-weapons', JSON.stringify(state.ownedWeapons));
         }
         saveCredits();
@@ -617,7 +666,7 @@
         let nearest = null;
         let nearestDistance = Infinity;
         for (const enemy of state.enemies) {
-          if (enemy.y > state.height + 100) continue;
+          if (enemy.dead || enemy.y > state.height + 100) continue;
           const distance = Math.hypot(enemy.x - x, enemy.y - y);
           if (distance < nearestDistance) {
             nearest = enemy;
@@ -676,6 +725,229 @@
             damage: 2 + state.damageUpgrade,
             radius: 5
           });
+        }
+      }
+
+      function fireGrenadeSalvo() {
+        const baseAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        for (const spread of [-.2, 0, .2]) {
+          const angle = baseAngle + spread;
+          state.grenades.push({
+            x: state.player.x, y: state.player.y,
+            vx: Math.cos(angle) * 230, vy: Math.sin(angle) * 230,
+            age: 0, radius: 5
+          });
+        }
+      }
+
+      function fireGatlingTracer() {
+        const target = nearestEnemy(state.player.x, state.player.y);
+        if (!target) return;
+        const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        const launchDistance = state.player.radius + 4;
+        state.tracers.push({
+          x: state.player.x + Math.cos(angle) * launchDistance,
+          y: state.player.y + Math.sin(angle) * launchDistance,
+          vx: Math.cos(angle) * 440, vy: Math.sin(angle) * 440,
+          speed: 440, age: 0, radius: 3, damage: .35, target
+        });
+      }
+
+      function fireFlare() {
+        const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        state.flares.push({
+          x: state.player.x, y: state.player.y,
+          vx: Math.cos(angle) * 360, vy: Math.sin(angle) * 360,
+          age: 0, stopped: false
+        });
+      }
+
+      function activateEntropySiphon() {
+        state.entropyAura = { x: state.aim.x, y: state.aim.y, radius: 24, damageRate: 1, kills: 0 };
+      }
+
+      function growEntropyAura() {
+        if (!state.entropyAura) return;
+        state.entropyAura.damageRate = Math.min(4, state.entropyAura.damageRate + .5);
+        state.entropyAura.radius += 8;
+        state.entropyAura.kills++;
+      }
+
+      function detonateGrenade(grenade) {
+        if (grenade.expired) return;
+        grenade.expired = true;
+        const blastRadius = 20;
+        state.grenadeAreas.push({ x: grenade.x, y: grenade.y, radius: 28, timer: 2 });
+        for (const enemy of state.enemies) {
+          if (!enemy.dead && Math.hypot(enemy.x - grenade.x, enemy.y - grenade.y) < blastRadius + enemy.radius) {
+            damageEnemy(enemy, weaponDamageMultiplier(), grenade.x, grenade.y);
+          }
+        }
+        if (state.boss && Math.hypot(state.boss.x - grenade.x, state.boss.y - grenade.y) < blastRadius + state.boss.radius) {
+          damageBoss(weaponDamageMultiplier(), grenade.x, grenade.y);
+        }
+        burst(grenade.x, grenade.y, '#ffb36b', 8);
+      }
+
+      function updateGrenades(dt) {
+        for (const grenade of state.grenades) {
+          grenade.age += dt;
+          grenade.x += grenade.vx * dt;
+          grenade.y += grenade.vy * dt;
+          const hitEnemy = state.enemies.some(enemy => !enemy.dead
+            && Math.hypot(enemy.x - grenade.x, enemy.y - grenade.y) < enemy.radius + grenade.radius);
+          const hitBoss = state.boss
+            && Math.hypot(state.boss.x - grenade.x, state.boss.y - grenade.y) < state.boss.radius + grenade.radius;
+          if (hitEnemy || hitBoss || grenade.age >= 1.5) detonateGrenade(grenade);
+        }
+        state.grenades = state.grenades.filter(grenade => !grenade.expired);
+        for (const area of state.grenadeAreas) {
+          area.timer -= dt;
+          for (const enemy of state.enemies) {
+            if (!enemy.dead && Math.hypot(enemy.x - area.x, enemy.y - area.y) < enemy.radius + area.radius) {
+              damageEnemy(enemy, .5 * weaponDamageMultiplier() * dt);
+            }
+          }
+          if (state.boss && Math.hypot(state.boss.x - area.x, state.boss.y - area.y) < state.boss.radius + area.radius) {
+            damageBoss(.5 * weaponDamageMultiplier() * dt);
+          }
+        }
+        state.grenadeAreas = state.grenadeAreas.filter(area => area.timer > 0);
+      }
+
+      function updateTracers(dt) {
+        for (const tracer of state.tracers) {
+          tracer.age += dt;
+          const targetIsValid = Boolean(tracer.target) && (tracer.target === state.boss
+            || (state.enemies.includes(tracer.target) && !tracer.target.dead));
+          if (!targetIsValid) tracer.target = nearestEnemy(tracer.x, tracer.y);
+          if (tracer.target && tracer.age >= .15) {
+            const desiredAngle = Math.atan2(tracer.target.y - tracer.y, tracer.target.x - tracer.x);
+            const currentAngle = Math.atan2(tracer.vy, tracer.vx);
+            const difference = Math.atan2(Math.sin(desiredAngle - currentAngle), Math.cos(desiredAngle - currentAngle));
+            const angle = currentAngle + Math.max(-1.8 * dt, Math.min(1.8 * dt, difference));
+            tracer.vx = Math.cos(angle) * tracer.speed;
+            tracer.vy = Math.sin(angle) * tracer.speed;
+          }
+          tracer.x += tracer.vx * dt;
+          tracer.y += tracer.vy * dt;
+          if (tracer.target
+            && Math.hypot(tracer.target.x - tracer.x, tracer.target.y - tracer.y) < tracer.target.radius + tracer.radius) {
+            const target = tracer.target;
+            if (target === state.boss) damageBoss(tracer.damage * weaponDamageMultiplier(), tracer.x, tracer.y);
+            else if (!target.dead) damageEnemy(target, tracer.damage * weaponDamageMultiplier(), tracer.x, tracer.y);
+            tracer.expired = true;
+          }
+          if (tracer.age >= 4 || tracer.x < -20 || tracer.x > state.width + 20
+            || tracer.y < -20 || tracer.y > state.height + 20) tracer.expired = true;
+        }
+        state.tracers = state.tracers.filter(tracer => !tracer.expired);
+      }
+
+      function flareTargetsFor(flare) {
+        const count = 4 + Math.floor(Math.random() * 2);
+        for (let index = 0; index < count; index++) {
+          const angle = Math.random() * Math.PI * 2;
+          const distance = Math.sqrt(Math.random()) * 50;
+          const target = {
+            x: flare.x + Math.cos(angle) * distance,
+            y: flare.y + Math.sin(angle) * distance,
+            radius: 7,
+            hit: false
+          };
+          state.flareTargets.push(target);
+          state.flareMissileQueue.push(target);
+        }
+      }
+
+      function flareMissileStart(target) {
+        const angle = Math.PI / 4;
+        const backX = -Math.cos(angle);
+        const backY = -Math.sin(angle);
+        const edge = 24;
+        let distance = Infinity;
+        if (backX < 0) distance = Math.min(distance, (-edge - target.x) / backX);
+        if (backY < 0) distance = Math.min(distance, (-edge - target.y) / backY);
+        return { x: target.x + backX * distance, y: target.y + backY * distance, angle };
+      }
+
+      function detonateFlareMissile(target) {
+        const blastRadius = 24;
+        burst(target.x, target.y, '#ff8b7b', 8);
+        for (const enemy of state.enemies) {
+          if (!enemy.dead && Math.hypot(enemy.x - target.x, enemy.y - target.y) < blastRadius + enemy.radius) {
+            damageEnemy(enemy, 8 * weaponDamageMultiplier(), target.x, target.y);
+          }
+        }
+        if (state.boss && Math.hypot(state.boss.x - target.x, state.boss.y - target.y) < blastRadius + state.boss.radius) {
+          damageBoss(8 * weaponDamageMultiplier(), target.x, target.y);
+        }
+      }
+
+      function updateFlares(dt) {
+        for (const flare of state.flares) {
+          if (flare.stopped) {
+            flare.lightTimer -= dt;
+            continue;
+          }
+          flare.age += dt;
+          const speedFactor = Math.max(0, 1 - flare.age);
+          flare.x += flare.vx * speedFactor * dt;
+          flare.y += flare.vy * speedFactor * dt;
+          if (flare.age >= 1) {
+            flare.stopped = true;
+            flare.lightTimer = 2.5;
+            flare.vx = 0;
+            flare.vy = 0;
+            flareTargetsFor(flare);
+          }
+        }
+        state.flares = state.flares.filter(flare => !flare.stopped || flare.lightTimer > 0);
+        state.flareMissileTimer -= dt;
+        if (state.flareMissileQueue.length && state.flareMissileTimer <= 0) {
+          const target = state.flareMissileQueue.shift();
+          const start = flareMissileStart(target);
+          state.flareMissiles.push({
+            x: start.x, y: start.y, angle: start.angle, speed: 900,
+            vx: Math.cos(start.angle) * 900, vy: Math.sin(start.angle) * 900,
+            target, radius: 4
+          });
+          state.flareMissileTimer = .18;
+        }
+        for (const missile of state.flareMissiles) {
+          const desiredAngle = Math.atan2(missile.target.y - missile.y, missile.target.x - missile.x);
+          const difference = Math.atan2(Math.sin(desiredAngle - missile.angle), Math.cos(desiredAngle - missile.angle));
+          missile.angle += Math.max(-3 * dt, Math.min(3 * dt, difference));
+          missile.vx = Math.cos(missile.angle) * missile.speed;
+          missile.vy = Math.sin(missile.angle) * missile.speed;
+          const distance = Math.hypot(missile.target.x - missile.x, missile.target.y - missile.y);
+          const step = missile.speed * dt;
+          if (distance <= step + missile.target.radius) {
+            missile.target.hit = true;
+            detonateFlareMissile(missile.target);
+            missile.expired = true;
+          } else {
+            missile.x += missile.vx * dt;
+            missile.y += missile.vy * dt;
+          }
+        }
+        state.flareMissiles = state.flareMissiles.filter(missile => !missile.expired);
+        state.flareTargets = state.flareTargets.filter(target => !target.hit);
+      }
+
+      function updateEntropyAura(dt) {
+        const aura = state.entropyAura;
+        if (!aura) return;
+        for (const enemy of state.enemies) {
+          if (enemy.dead || Math.hypot(enemy.x - aura.x, enemy.y - aura.y) >= enemy.radius + aura.radius) continue;
+          const killsEnemy = enemy.hp <= aura.damageRate * dt;
+          damageEnemy(enemy, aura.damageRate * dt);
+          if (killsEnemy) growEntropyAura();
+        }
+        if (state.boss && Math.hypot(state.boss.x - aura.x, state.boss.y - aura.y) < state.boss.radius + aura.radius) {
+          const killsBoss = state.boss.hp <= aura.damageRate * dt;
+          damageBoss(aura.damageRate * dt);
+          if (killsBoss) growEntropyAura();
         }
       }
 
@@ -845,7 +1117,9 @@
 
       function weaponDamageMultiplier() {
         return (state.upgrades.includes('high-calibre') ? 1.1 : 1)
-          * (state.upgrades.includes('pulse-rounds') ? 1.15 : 1);
+          * (state.upgrades.includes('pulse-rounds') ? 1.15 : 1)
+          * (state.upgrades.includes('targeting-array') ? 1.1 : 1)
+          * (state.upgrades.includes('redline-circuit') ? .9 : 1);
       }
 
       function weaponSizeMultiplier() {
@@ -863,11 +1137,19 @@
           damageMultiplier *= 1.15;
           sizeMultiplier *= 1.15;
         }
+        if (state.upgrades.includes('targeting-array')) damageMultiplier *= 1.1;
+        if (state.upgrades.includes('accelerator-rounds')) speedMultiplier *= 1.1;
+        if (state.upgrades.includes('volatile-payload')) {
+          speedMultiplier *= .9;
+          damageMultiplier *= 1.15;
+        }
+        if (state.upgrades.includes('redline-circuit')) damageMultiplier *= .9;
         bullet.vx *= speedMultiplier;
         bullet.vy *= speedMultiplier;
         if (bullet.speed) bullet.speed *= speedMultiplier;
         if (bullet.damage !== undefined) bullet.damage *= damageMultiplier;
         if (bullet.radius !== undefined) bullet.radius *= sizeMultiplier;
+        if (state.upgrades.includes('piercing-rounds')) bullet.pierces = 1;
         bullet.upgradesApplied = true;
       }
 
@@ -882,6 +1164,12 @@
         if (state.boss && Math.hypot(state.boss.x - state.player.x, state.boss.y - state.player.y) < state.boss.radius + radius) {
           damageBoss(.75 * weaponDamageMultiplier() * dt);
         }
+      }
+
+      function primaryFireInterval(interval) {
+        return interval
+          * (state.upgrades.includes('capacitor-grid') ? .9 : 1)
+          * (state.upgrades.includes('redline-circuit') ? .85 : 1);
       }
 
       function updateFractalDrive(dt) {
@@ -946,6 +1234,15 @@
         state.spawnTimer = .5;
         state.beamActive = false;
         state.bullets = [];
+        state.grenades = [];
+        state.grenadeAreas = [];
+        state.tracers = [];
+        state.flares = [];
+        state.flareTargets = [];
+        state.flareMissiles = [];
+        state.flareMissileQueue = [];
+        state.flareMissileTimer = 0;
+        state.entropyAura = null;
         state.enemyBullets = [];
         state.enemies = [];
         state.mines = [];
@@ -995,7 +1292,7 @@
       function damagePlayer(color = '#ff765e', particleCount = 18) {
         if (state.player.invulnerable > 0) return false;
         state.lives--;
-        state.player.invulnerable = 1.5;
+        state.player.invulnerable = 1.5 + (state.upgrades.includes('reactive-plating') ? .5 : 0);
         burst(state.player.x, state.player.y, color, particleCount);
         paintLives();
         if (state.lives <= 0) {
@@ -2080,10 +2377,11 @@
         updatePlasmaGenerator(dt);
         if (state.levelUpPaused) return;
 
-        const firing = keys.has(' ') || state.pointer.active;
+        const firing = (keys.has(' ') || state.pointer.active) && state.selectedWeapon !== 'entropy';
         if (state.selectedWeapon === 'chargebeam') {
           if (firing) {
-            state.chargeBeamCharge = Math.min(15, state.chargeBeamCharge + dt);
+            const chargeRate = state.upgrades.includes('quick-charging') ? 1.2 : 1;
+            state.chargeBeamCharge = Math.min(15, state.chargeBeamCharge + dt * chargeRate);
           } else if (state.chargeBeamCharge > 0) {
             fireChargeBeam();
             state.chargeBeamCharge = 0;
@@ -2124,13 +2422,22 @@
         } else if (firing && state.shotTimer <= 0 && state.selectedWeapon !== 'chargebeam') {
           if (state.selectedWeapon === 'missile') {
             fireMissiles();
-            state.shotTimer = 1.15;
+            state.shotTimer = primaryFireInterval(1.15);
           } else if (state.selectedWeapon === 'shred') {
             fireShredBurst();
-            state.shotTimer = .65;
+            state.shotTimer = primaryFireInterval(.65);
+          } else if (state.selectedWeapon === 'grenade') {
+            fireGrenadeSalvo();
+            state.shotTimer = primaryFireInterval(.8);
+          } else if (state.selectedWeapon === 'gatling') {
+            fireGatlingTracer();
+            state.shotTimer = primaryFireInterval(.12);
+          } else if (state.selectedWeapon === 'flares') {
+            fireFlare();
+            state.shotTimer = primaryFireInterval(1.5);
           } else {
             shoot();
-            state.shotTimer = .19;
+            state.shotTimer = primaryFireInterval(.19);
           }
         }
         if (state.levelUpPaused) return;
@@ -2213,8 +2520,18 @@
           pickup.timer -= dt;
           pickup.phase += dt * 3;
           pickup.y += 42 * dt;
+          if (state.upgrades.includes('magnetic-recovery')) {
+            const dx = state.player.x - pickup.x;
+            const dy = state.player.y - pickup.y;
+            const distance = Math.hypot(dx, dy) || 1;
+            if (distance < 100) {
+              const pullDistance = Math.min(distance, 150 * dt);
+              pickup.x += dx / distance * pullDistance;
+              pickup.y += dy / distance * pullDistance;
+            }
+          }
           if (Math.hypot(state.player.x - pickup.x, state.player.y - pickup.y) < state.player.radius + pickup.radius + 3) {
-            state.credits++;
+            state.credits += state.upgrades.includes('salvage-protocol') ? 2 : 1;
             saveCredits();
             burst(pickup.x, pickup.y, '#c9ef77', 5);
             pickup.collected = true;
@@ -2313,17 +2630,19 @@
             enemy.vy = (enemy.y - previousY) / dt;
           }
           if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < enemy.radius + state.player.radius && state.player.invulnerable <= 0) {
-            state.lives--;
-            state.player.invulnerable = 1.5;
-            burst(state.player.x, state.player.y, '#c9ef77', 22);
-            paintLives();
-            if (state.lives <= 0) { gameOver(); return; }
+            if (damagePlayer('#c9ef77', 22)) return;
             enemy.y = state.height + 200;
           }
           else if (!enemy.shooter && enemy.y > state.height + enemy.radius) {
             enemy.y = state.height + 200;
           }
         }
+
+        updateGrenades(dt);
+        updateTracers(dt);
+        updateFlares(dt);
+        updateEntropyAura(dt);
+        if (!state.running || state.levelUpPaused) return;
 
         for (const bullet of state.bullets) {
           for (const enemy of state.enemies) {
@@ -2334,8 +2653,19 @@
               const damage = bullet.damage || 1;
               const killsEnemy = enemy.hp <= damage;
               const survivesKill = killsEnemy && state.upgrades.includes('carbon-rounds') && Math.random() < .25;
-              if (!survivesKill) bullet.y = -100;
+              if (!survivesKill && bullet.pierces > 0) bullet.pierces--;
+              else if (!survivesKill) bullet.y = -100;
               damageEnemy(enemy, damage, impactX, impactY);
+              if (killsEnemy && state.upgrades.includes('chain-reaction')) {
+                const blastRadius = state.upgrades.includes('wide-detonation') ? 90 : 55;
+                const blastDamage = damage * .35;
+                for (const nearbyEnemy of state.enemies) {
+                  if (nearbyEnemy === enemy || nearbyEnemy.dead) continue;
+                  if (Math.hypot(nearbyEnemy.x - impactX, nearbyEnemy.y - impactY) < blastRadius) {
+                    damageEnemy(nearbyEnemy, blastDamage, nearbyEnemy.x, nearbyEnemy.y);
+                  }
+                }
+              }
               if (state.levelUpPaused) return;
               break;
             }
@@ -2352,11 +2682,7 @@
         for (const bullet of state.enemyBullets) {
           if (Math.hypot(bullet.x - state.player.x, bullet.y - state.player.y) < bullet.radius + state.player.radius && state.player.invulnerable <= 0) {
             bullet.y = state.height + 20;
-            state.lives--;
-            state.player.invulnerable = 1.5;
-            burst(state.player.x, state.player.y, '#ff765e', 18);
-            paintLives();
-            if (state.lives <= 0) { gameOver(); return; }
+            if (damagePlayer('#ff765e', 18)) return;
           }
         }
         state.enemies = state.enemies.filter(e => !e.dead && e.x > -100 && e.x < state.width + 100 && e.y < state.height + 100);
@@ -2370,6 +2696,59 @@
 
       function render(dt) {
         drawBackground(dt);
+        for (const area of state.grenadeAreas) {
+          ctx.fillStyle = 'rgba(255, 118, 94, .12)';
+          ctx.strokeStyle = 'rgba(255, 179, 107, .7)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(area.x, area.y, area.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        if (state.entropyAura) {
+          const aura = state.entropyAura;
+          ctx.fillStyle = 'rgba(187, 94, 255, .1)';
+          ctx.strokeStyle = 'rgba(217, 153, 255, .8)';
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(aura.x, aura.y, aura.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = 'rgba(232, 198, 255, .8)';
+          ctx.beginPath(); ctx.arc(aura.x, aura.y, 3, 0, Math.PI * 2); ctx.fill();
+        }
+        for (const grenade of state.grenades) {
+          ctx.fillStyle = '#ffc06b'; ctx.shadowColor = '#ff765e'; ctx.shadowBlur = 10;
+          ctx.beginPath(); ctx.arc(grenade.x, grenade.y, grenade.radius, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+        for (const tracer of state.tracers) {
+          const angle = Math.atan2(tracer.vy, tracer.vx);
+          ctx.strokeStyle = 'rgba(255, 235, 143, .9)'; ctx.shadowColor = '#ffd45f'; ctx.shadowBlur = 10;
+          ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(tracer.x - Math.cos(angle) * 12, tracer.y - Math.sin(angle) * 12);
+          ctx.lineTo(tracer.x + Math.cos(angle) * 3, tracer.y + Math.sin(angle) * 3);
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+        }
+        for (const flare of state.flares) {
+          ctx.fillStyle = 'rgba(255, 90, 90, .32)'; ctx.shadowColor = '#ff4f5e'; ctx.shadowBlur = 16;
+          ctx.beginPath(); ctx.arc(flare.x, flare.y, 8, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#ffaaa0';
+          ctx.beginPath(); ctx.arc(flare.x, flare.y, 3, 0, Math.PI * 2); ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+        for (const target of state.flareTargets) {
+          ctx.strokeStyle = 'rgba(255, 146, 146, .85)'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(target.x, target.y, 7, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(target.x - 10, target.y); ctx.lineTo(target.x + 10, target.y);
+          ctx.moveTo(target.x, target.y - 10); ctx.lineTo(target.x, target.y + 10);
+          ctx.stroke();
+        }
+        for (const missile of state.flareMissiles) {
+          ctx.save();
+          ctx.translate(missile.x, missile.y);
+          ctx.rotate(missile.angle + Math.PI / 2);
+          ctx.fillStyle = '#ffb36b'; ctx.shadowColor = '#ff765e'; ctx.shadowBlur = 12;
+          ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(4, 5); ctx.lineTo(0, 3); ctx.lineTo(-4, 5); ctx.closePath(); ctx.fill();
+          ctx.restore();
+        }
         if (state.chargeBeamShot) {
           const beam = state.chargeBeamShot;
           const length = Math.hypot(state.width, state.height);
@@ -2560,6 +2939,14 @@
           return;
         }
         if (event.button !== 0) return;
+        if (state.selectedWeapon === 'entropy') {
+          activateEntropySiphon();
+          if (event.pointerType !== 'mouse') {
+            canvas.setPointerCapture(event.pointerId);
+            Object.assign(state.pointer, position, { active: true, touch: true });
+          }
+          return;
+        }
         canvas.setPointerCapture(event.pointerId);
         Object.assign(state.pointer, position, { active: true, touch: event.pointerType !== 'mouse' });
       });
@@ -2576,6 +2963,9 @@
         const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
         if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(key)) event.preventDefault();
         keys.add(key);
+        if (key === ' ' && state.running && state.selectedWeapon === 'entropy' && !event.repeat) {
+          activateEntropySiphon();
+        }
         if (key === 'e' && state.running) deployDrone();
         if (key === 'f' && state.running && !event.repeat) toggleDroneMode();
         if (key === 'n' && state.running && !event.repeat) fireSecondaryAbility();
