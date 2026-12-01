@@ -71,6 +71,7 @@
     .lives { display: flex; gap: 5px; margin-top: 6px; }
     .life { width: 8px; height: 8px; background: var(--coral); transform: rotate(45deg); }
     .life.lost { opacity: .2; }
+    .life.shield { background: #64d8ff; transform: none; border-radius: 50%; }
 
     #game {
       position: absolute;
@@ -107,12 +108,15 @@
       inset: 76px 0 52px;
       display: grid;
       place-items: center;
+      align-items: start;
+      overflow-y: auto;
+      overscroll-behavior: contain;
       padding: 24px;
       background: radial-gradient(ellipse at center, rgba(11, 17, 18, .16), rgba(11, 17, 18, .5));
       transition: opacity .25s ease, visibility .25s ease;
     }
     .overlay.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
-    .panel { width: min(900px, 100%); text-align: center; animation: enter .55s both; }
+    .panel { width: min(900px, 100%); margin: auto; text-align: center; animation: enter .55s both; }
     @keyframes enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
     .eyebrow { color: var(--lime); font-size: 10px; letter-spacing: 2.8px; }
     h1 { margin: 13px 0 8px; font: 800 clamp(48px, 9vw, 76px)/.9 'Barlow Condensed', sans-serif; letter-spacing: 1px; }
@@ -227,7 +231,7 @@
     <footer class="footer">
       <div class="controls desktop-controls">
         <span class="control-group"><span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span></span>
-        <span>MOVE</span><span>CURSOR AIM</span><span class="key">SPACE</span><span>/</span><span class="key">LMB</span><span>FIRE</span><span class="key">E</span><span>DRONE</span><span class="key">F</span><span>MODE</span><span class="key">N</span><span>/</span><span class="key">RMB</span><span>ALT</span>
+        <span>MOVE</span><span>CURSOR AIM</span><span class="key">SPACE</span><span>/</span><span class="key">LMB</span><span>FIRE</span><span class="key">;</span><span>UPGRADES</span><span class="key">E</span><span>DRONE</span><span class="key">F</span><span>MODE</span><span class="key">N</span><span>/</span><span class="key">RMB</span><span>ALT</span><span class="key">Q</span><span>CLOAK</span>
       </div>
       <div class="touch-note">DRAG TO MOVE &nbsp;·&nbsp; AUTO FIRE</div>
       <div>XP <span id="xp-progress">0.00 / 1.00</span> &nbsp; SECTOR <span class="wave-label" id="wave">01</span></div>
@@ -255,7 +259,9 @@
           return [];
         }
       })();
-      const unlockedShips = Array.isArray(savedShips) ? savedShips.filter(ship => ship === 'artillery') : [];
+      const unlockedShips = Array.isArray(savedShips)
+        ? savedShips.filter(ship => ['artillery', 'flagship', 'stealth'].includes(ship))
+        : [];
       const baseWeapons = ['standard', 'beam', 'missile'];
       const savedWeapons = (() => {
         try {
@@ -271,7 +277,9 @@
         scout: { speed: 370, hull: 3, radius: 11 },
         dreadnought: { speed: 170, hull: 5, radius: 16 },
         engineer: { speed: 265, hull: 2, radius: 12 },
-        artillery: { speed: 225, hull: 4, radius: 14 }
+        artillery: { speed: 225, hull: 4, radius: 14 },
+        flagship: { speed: 170, hull: 4, radius: 18 },
+        stealth: { speed: 320, hull: 2, radius: 13 }
       };
       const state = {
         running: false, score: 0, best: Number(localStorage.getItem('starfall-best') || 0),
@@ -282,8 +290,10 @@
         bossCountdown: null, bossSpawned: false, boss: null, bossSector: 0, nextBossSector: 10,
         damageUpgrade: 0, speedUpgrade: 0, droneCapacity: 0, drones: [],
         orbitalDrones: [], droneMode: 'orbit', secondaryBeam: null,
+        flagshipDrone: null, defenseShots: [], flagshipBarrelIndex: 0,
+        flagshipShield: 0, flagshipShieldTimer: 0, cloakCharge: 4, cloakActive: false,
         upgrades: [], levelUpOptions: [], secondaryCooldown: 0, teleportCooldown: 0, fractalTarget: null,
-        xp: 0, level: 1, xpToNextLevel: 1, levelsGained: 0, levelUpPaused: false,
+        xp: 0, level: 1, xpToNextLevel: 1, levelsGained: 0, pendingLevelUpPoints: 0, levelUpPaused: false,
         chargeBeamCharge: 0, chargeBeamShot: null,
         menuStep: 'ship', selectedShip: null, selectedWeapon: null, beamActive: false,
         player: { x: 0, y: 0, radius: 13, speed: 265, droneTimer: 0, artilleryCharge: 0, invulnerable: 0, moving: false },
@@ -323,8 +333,12 @@
       }
 
       function paintLives() {
-        document.getElementById('lives').innerHTML = Array.from({ length: state.maxLives }, (_, i) =>
+        const hull = Array.from({ length: state.maxLives }, (_, i) =>
           `<span class="life${i >= state.lives ? ' lost' : ''}"></span>`).join('');
+        const shield = state.selectedShip === 'flagship'
+          ? `<span class="life shield${state.flagshipShield <= 0 ? ' lost' : ''}" title="Shield${state.flagshipShield <= 0 ? ` recharging: ${Math.ceil(state.flagshipShieldTimer)}s` : ''}"></span>`
+          : '';
+        document.getElementById('lives').innerHTML = hull + shield;
       }
 
       function showMenu(step) {
@@ -359,7 +373,9 @@
           scout: ['SCOUT', 'FAST / LIGHT', 'High speed, low hull. Outrun the danger.'],
           dreadnought: ['DREADNOUGHT', 'SLOW / ARMORED', 'Heavy hull and steady handling.'],
           engineer: ['ENGINEER', 'FRAGILE / DRONES', 'Light hull with two autonomous escorts.'],
-          artillery: ['ARTILLERY VESSEL', 'CHARGING / HOMING', 'Charges and launches three powerful homing shells.']
+          artillery: ['ARTILLERY VESSEL', 'CHARGING / HOMING', 'Charges and launches three powerful homing shells.'],
+          flagship: ['FLAGSHIP', 'SLOW / SHIELDED', 'Dual barrels, a regenerating shield, and an invincible defense drone.'],
+          stealth: ['STEALTH SHIP', 'CLOAK / MOBILE', 'Hold Q to cloak and evade damage; your charge refills when released.']
         };
         shipOptions.innerHTML = '';
         for (const ship of state.ownedShips) {
@@ -412,6 +428,8 @@
         const items = [
           { id: 'heal', name: 'HULL REPAIR', type: 'RESTORE 1 HP', description: 'Repair one hull point.', cost: 2, available: state.lives < state.maxLives },
           { id: 'artillery', name: 'ARTILLERY VESSEL', type: 'PERMANENT SHIP UNLOCK', description: 'Unlock its triple homing-charge attack for future runs.', cost: 18, available: !state.ownedShips.includes('artillery') },
+          { id: 'flagship', name: 'FLAGSHIP', type: 'PERMANENT SHIP UNLOCK', description: 'Unlock dual barrels, a regenerating shield, and a defense drone.', cost: 32, available: !state.ownedShips.includes('flagship') },
+          { id: 'stealth', name: 'STEALTH SHIP', type: 'PERMANENT SHIP UNLOCK', description: 'Unlock a Q-activated cloak with four seconds of charge.', cost: 32, available: !state.ownedShips.includes('stealth') },
           { id: 'shred', name: 'SHRED', type: 'PERMANENT WEAPON UNLOCK', description: 'Unlock an eight-shot cone burst for future runs.', cost: 22, available: !state.ownedWeapons.includes('shred') },
           { id: 'chargebeam', name: 'CHARGE BEAM', type: 'PERMANENT WEAPON UNLOCK', description: 'Charge a blue beam and release radial shards.', cost: 28, available: !state.ownedWeapons.includes('chargebeam') },
           { id: 'grenade', name: 'GRENADE', type: 'PERMANENT WEAPON UNLOCK', description: 'Launch three grenades that burst into lingering damage zones.', cost: 22, available: !state.ownedWeapons.includes('grenade') },
@@ -431,7 +449,7 @@
       }
 
       function updateXpDisplay() {
-        document.getElementById('xp-progress').textContent = `${state.xp.toFixed(2)} / ${state.xpToNextLevel.toFixed(2)} (LV ${state.level})`;
+        document.getElementById('xp-progress').textContent = `${state.xp.toFixed(2)} / ${state.xpToNextLevel.toFixed(2)} (LV ${state.level}) · UPGRADES ${state.pendingLevelUpPoints}`;
       }
 
       function getAvailableLevelUpgrades() {
@@ -490,7 +508,7 @@
         return [...upgrades.slice(0, 3), ...Array(Math.max(0, 3 - upgrades.length)).fill(null)];
       }
 
-      function renderLevelUpChoices() {
+      function renderLevelUpChoices(refresh = false) {
         const details = {
           'blazing-engines': ['BLAZING ENGINES', 'MOVEMENT +15%', 'Increase movement speed by 15%.'],
           'plasma-generator': ['PLASMA GENERATOR', 'MOVEMENT +5% / AURA', 'Move faster and damage enemies in a small radius while moving.'],
@@ -520,7 +538,7 @@
           'chain-reaction': ['CHAIN REACTION', 'KILL BLAST / 55 RADIUS', 'Projectile kills blast nearby enemies for 35% of the killing shot damage.'],
           'wide-detonation': ['WIDE DETONATION', 'BLAST RADIUS +35', 'Expand chain reaction blasts from 55 to 90 units.']
         };
-        state.levelUpOptions = getAvailableLevelUpgrades();
+        if (refresh || state.levelUpOptions.length !== 3) state.levelUpOptions = getAvailableLevelUpgrades();
         levelOptions.innerHTML = '';
         for (const upgrade of state.levelUpOptions) {
           const button = document.createElement('button');
@@ -555,21 +573,26 @@
       }
 
       function beginLevelUp() {
-        if (state.xp < state.xpToNextLevel || state.levelUpPaused) return;
-        state.xp -= state.xpToNextLevel;
-        state.level++;
-        state.levelsGained++;
-        state.xpToNextLevel += state.levelsGained / 2;
-        updateXpDisplay();
+        if (state.pendingLevelUpPoints <= 0 || state.levelUpPaused) return;
         showLevelUp();
+      }
+
+      function bankLevelUpPoints() {
+        while (state.xp >= state.xpToNextLevel) {
+          state.xp -= state.xpToNextLevel;
+          state.level++;
+          state.levelsGained++;
+          state.pendingLevelUpPoints++;
+          state.xpToNextLevel += state.levelsGained / 2;
+        }
+        updateXpDisplay();
       }
 
       function awardExperience(amount, deferLevelUp = false) {
         if (amount <= 0) return;
         if (state.upgrades.includes('experience-matrix')) amount *= 1.15;
         state.xp += amount;
-        updateXpDisplay();
-        if (!deferLevelUp) beginLevelUp();
+        bankLevelUpPoints();
       }
 
       function chooseLevelUpgrade(upgrade) {
@@ -596,10 +619,15 @@
         }
         paintLives();
 
+        state.pendingLevelUpPoints--;
+        state.levelUpOptions = [];
         state.levelUpPaused = false;
-        overlay.classList.add('hidden');
-        if (state.xp >= state.xpToNextLevel) beginLevelUp();
-        else state.menuStep = 'playing';
+        if (state.pendingLevelUpPoints > 0) {
+          beginLevelUp();
+        } else {
+          overlay.classList.add('hidden');
+          state.menuStep = 'playing';
+        }
       }
 
       function showShop() {
@@ -619,17 +647,17 @@
       }
 
       function purchase(item) {
-        const costs = { heal: 2, artillery: 18, shred: 22, chargebeam: 28, grenade: 22, gatling: 26, flares: 30, entropy: 34 };
+        const costs = { heal: 2, artillery: 18, flagship: 32, stealth: 32, shred: 22, chargebeam: 28, grenade: 22, gatling: 26, flares: 30, entropy: 34 };
         const cost = costs[item];
         if (!cost || state.credits < cost) return;
         if (item === 'heal' && state.lives >= state.maxLives) return;
-        if (item === 'artillery' && state.ownedShips.includes('artillery')) return;
+        if (['artillery', 'flagship', 'stealth'].includes(item) && state.ownedShips.includes(item)) return;
         if (state.ownedWeapons.includes(item)) return;
 
         state.credits -= cost;
         if (item === 'heal') state.lives++;
-        if (item === 'artillery') {
-          state.ownedShips.push('artillery');
+        if (['artillery', 'flagship', 'stealth'].includes(item)) {
+          state.ownedShips.push(item);
           localStorage.setItem('starfall-ships', JSON.stringify(state.ownedShips));
         }
         if (['shred', 'chargebeam', 'grenade', 'gatling', 'flares', 'entropy'].includes(item)) {
@@ -658,7 +686,6 @@
         overlay.classList.add('hidden');
         state.running = true;
         state.lastTime = performance.now();
-        if (state.xp >= state.xpToNextLevel) beginLevelUp();
         requestAnimationFrame(loop);
       }
 
@@ -708,6 +735,18 @@
 
       function fireMissiles() {
         const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        if (state.selectedShip === 'flagship') {
+          const side = state.flagshipBarrelIndex === 0 ? -1 : 1;
+          state.flagshipBarrelIndex = 1 - state.flagshipBarrelIndex;
+          const origin = barrelPosition(angle, side);
+          state.bullets.push({
+            x: origin.x, y: origin.y,
+            vx: Math.cos(angle) * 160, vy: Math.sin(angle) * 160,
+            speed: 320, age: 0, lifetime: 3, missile: true,
+            damage: 2 + state.damageUpgrade, radius: 5
+          });
+          return;
+        }
         const backX = -Math.cos(angle);
         const backY = -Math.sin(angle);
         const perpendicularX = -backY;
@@ -730,6 +769,17 @@
 
       function fireGrenadeSalvo() {
         const baseAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        if (state.selectedShip === 'flagship') {
+          for (const side of [-1, 1]) {
+            const origin = barrelPosition(baseAngle, side);
+            state.grenades.push({
+              x: origin.x, y: origin.y,
+              vx: Math.cos(baseAngle) * 230, vy: Math.sin(baseAngle) * 230,
+              age: 0, radius: 5
+            });
+          }
+          return;
+        }
         for (const spread of [-.2, 0, .2]) {
           const angle = baseAngle + spread;
           state.grenades.push({
@@ -744,6 +794,17 @@
         const target = nearestEnemy(state.player.x, state.player.y);
         if (!target) return;
         const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        if (state.selectedShip === 'flagship') {
+          for (const side of [-1, 1]) {
+            const origin = barrelPosition(angle, side);
+            state.tracers.push({
+              x: origin.x, y: origin.y,
+              vx: Math.cos(angle) * 440, vy: Math.sin(angle) * 440,
+              speed: 440, age: 0, radius: 3, damage: .35 * .85, target
+            });
+          }
+          return;
+        }
         const launchDistance = state.player.radius + 4;
         state.tracers.push({
           x: state.player.x + Math.cos(angle) * launchDistance,
@@ -755,8 +816,12 @@
 
       function fireFlare() {
         const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        const origin = state.selectedShip === 'flagship'
+          ? barrelPosition(angle, state.flagshipBarrelIndex === 0 ? -1 : 1)
+          : { x: state.player.x, y: state.player.y };
+        if (state.selectedShip === 'flagship') state.flagshipBarrelIndex = 1 - state.flagshipBarrelIndex;
         state.flares.push({
-          x: state.player.x, y: state.player.y,
+          x: origin.x, y: origin.y,
           vx: Math.cos(angle) * 360, vy: Math.sin(angle) * 360,
           age: 0, stopped: false
         });
@@ -1115,6 +1180,73 @@
         state.drones = state.drones.filter(drone => drone.hp > 0);
       }
 
+      function updateFlagshipDrone(dt) {
+        const drone = state.flagshipDrone;
+        if (!drone) return;
+
+        drone.moveTimer -= dt;
+        if (drone.moveTimer <= 0) {
+          const angle = Math.random() * Math.PI * 2;
+          drone.targetX = Math.max(12, Math.min(state.width - 12, state.player.x + Math.cos(angle) * 100));
+          drone.targetY = Math.max(12, Math.min(state.height - 12, state.player.y + Math.sin(angle) * 100));
+          drone.moveTimer = 1;
+        }
+        const dx = drone.targetX - drone.x;
+        const dy = drone.targetY - drone.y;
+        const distance = Math.hypot(dx, dy);
+        const step = Math.min(distance, 420 * dt);
+        if (distance > 0) {
+          drone.x += dx / distance * step;
+          drone.y += dy / distance * step;
+        }
+
+        drone.fireTimer -= dt;
+        if (drone.burstShots === 0 && drone.fireTimer <= 0) {
+          drone.fireTimer = 1;
+          if (state.enemyBullets.some(bullet => !bullet.expired)) {
+            drone.burstShots = 5;
+            drone.shotTimer = 0;
+          }
+        }
+        drone.shotTimer -= dt;
+        if (drone.burstShots > 0 && drone.shotTimer <= 0) {
+          const target = state.enemyBullets.find(bullet => !bullet.expired);
+          if (target) {
+            const intercept = predictEnemyPosition(target, drone.x, drone.y, 600);
+            const angle = Math.atan2(intercept.y - drone.y, intercept.x - drone.x);
+            state.defenseShots.push({
+              x: drone.x, y: drone.y,
+              vx: Math.cos(angle) * 600, vy: Math.sin(angle) * 600,
+              radius: 2, life: 1.5
+            });
+          }
+          drone.burstShots--;
+          drone.shotTimer = .08;
+        }
+      }
+
+      function updateDefenseShots(dt) {
+        for (const shot of state.defenseShots) {
+          shot.x += shot.vx * dt;
+          shot.y += shot.vy * dt;
+          shot.life -= dt;
+          if (shot.life <= 0 || shot.x < 0 || shot.x > state.width || shot.y < 0 || shot.y > state.height) {
+            shot.expired = true;
+            continue;
+          }
+          const target = state.enemyBullets.find(bullet => !bullet.expired
+            && Math.hypot(shot.x - bullet.x, shot.y - bullet.y) < shot.radius + bullet.radius);
+          if (target) {
+            if (Math.random() < .1) {
+              target.expired = true;
+              burst(target.x, target.y, '#76e5ff', 3);
+            }
+            shot.expired = true;
+          }
+        }
+        state.defenseShots = state.defenseShots.filter(shot => !shot.expired);
+      }
+
       function weaponDamageMultiplier() {
         return (state.upgrades.includes('high-calibre') ? 1.1 : 1)
           * (state.upgrades.includes('pulse-rounds') ? 1.15 : 1)
@@ -1198,7 +1330,7 @@
         document.getElementById('score').textContent = formatScore(state.score);
         const color = enemy.rusher ? '#ffc06b' : enemy.shooter ? '#73d6c6' : enemy.heavy ? '#ff765e' : '#e69b70';
         burst(enemyX, enemyY, color, enemy.rusher || enemy.shooter || enemy.heavy ? 20 : 12);
-        awardExperience(enemy.maxHp / 100 * state.wave);
+        awardExperience(enemy.maxHp / 100);
         if (Math.random() < .05) state.pickups.push({ x: enemyX, y: enemyY, radius: 7, timer: 12, phase: Math.random() * Math.PI * 2 });
       }
 
@@ -1227,6 +1359,7 @@
         state.level = 1;
         state.xpToNextLevel = 1;
         state.levelsGained = 0;
+        state.pendingLevelUpPoints = 0;
         state.levelUpPaused = false;
         state.chargeBeamCharge = 0;
         state.chargeBeamShot = null;
@@ -1257,6 +1390,19 @@
         state.player.y = state.height * .78;
         state.player.speed = ship.speed;
         state.player.radius = ship.radius;
+        state.flagshipShield = state.selectedShip === 'flagship' ? 1 : 0;
+        state.flagshipShieldTimer = 0;
+        state.flagshipBarrelIndex = 0;
+        state.flagshipDrone = state.selectedShip === 'flagship'
+          ? {
+            x: state.player.x + 100, y: state.player.y,
+            targetX: state.player.x + 100, targetY: state.player.y,
+            moveTimer: 1, fireTimer: 1, burstShots: 0, shotTimer: 0
+          }
+          : null;
+        state.defenseShots = [];
+        state.cloakCharge = 4;
+        state.cloakActive = false;
         state.player.droneTimer = .35;
         state.player.artilleryCharge = 0;
         state.aim.x = state.player.x;
@@ -1290,7 +1436,15 @@
       }
 
       function damagePlayer(color = '#ff765e', particleCount = 18) {
-        if (state.player.invulnerable > 0) return false;
+        if (state.player.invulnerable > 0 || state.cloakActive) return false;
+        if (state.flagshipShield > 0) {
+          state.flagshipShield = 0;
+          state.flagshipShieldTimer = 20;
+          state.player.invulnerable = 1.5 + (state.upgrades.includes('reactive-plating') ? .5 : 0);
+          burst(state.player.x, state.player.y, '#67ddff', particleCount);
+          paintLives();
+          return false;
+        }
         state.lives--;
         state.player.invulnerable = 1.5 + (state.upgrades.includes('reactive-plating') ? .5 : 0);
         burst(state.player.x, state.player.y, color, particleCount);
@@ -1300,6 +1454,10 @@
           return true;
         }
         return false;
+      }
+
+      function playerIsProtected() {
+        return state.player.invulnerable > 0 || state.cloakActive;
       }
 
       function burst(x, y, color, count = 12) {
@@ -1556,7 +1714,7 @@
           const along = relativeX * Math.cos(boss.laserAngle) + relativeY * Math.sin(boss.laserAngle);
           const across = Math.abs(relativeX * Math.sin(boss.laserAngle) - relativeY * Math.cos(boss.laserAngle));
           if (along > 0 && along < Math.hypot(state.width, state.height) && across < 24
-            && boss.laserHitTimer <= 0 && state.player.invulnerable <= 0) {
+            && boss.laserHitTimer <= 0 && !playerIsProtected()) {
             boss.laserHitTimer = .8;
             if (damagePlayer()) return true;
           }
@@ -1750,7 +1908,7 @@
         if (state.boss.hp > 0) return;
         const bossX = state.boss.x;
         const bossY = state.boss.y;
-        const xpReward = state.boss.maxHp / 100 * state.wave;
+        const xpReward = state.boss.maxHp / 100;
         state.score += 10000;
         document.getElementById('score').textContent = formatScore(state.score);
         burst(bossX, bossY, '#ff765e', 70);
@@ -1782,8 +1940,30 @@
         }
       }
 
+      function barrelPosition(angle, side) {
+        const forwardDistance = state.player.radius + 3;
+        const barrelSpacing = Math.max(6, state.player.radius * .48);
+        const directionX = Math.cos(angle);
+        const directionY = Math.sin(angle);
+        return {
+          x: state.player.x + directionX * forwardDistance - directionY * barrelSpacing * side,
+          y: state.player.y + directionY * forwardDistance + directionX * barrelSpacing * side
+        };
+      }
+
       function shoot() {
         const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+        if (state.selectedShip === 'flagship') {
+          for (const side of [-1, 1]) {
+            const origin = barrelPosition(angle, side);
+            state.bullets.push({
+              x: origin.x, y: origin.y,
+              vx: Math.cos(angle) * 430, vy: Math.sin(angle) * 430,
+              damage: 1 + state.damageUpgrade, radius: 2.5
+            });
+          }
+          return;
+        }
         const directionX = Math.cos(angle);
         const directionY = Math.sin(angle);
         const perpendicularX = -directionY;
@@ -1870,11 +2050,15 @@
 
       function fireShredBurst() {
         const baseAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
-        for (let index = 0; index < 8; index++) {
-          const angle = baseAngle + (index / 7 - .5) * .8;
+        const flagship = state.selectedShip === 'flagship';
+        const projectileCount = flagship ? 16 : 8;
+        for (let index = 0; index < projectileCount; index++) {
+          const angle = baseAngle + (index / (projectileCount - 1) - .5) * .8;
           const speed = 230 + Math.random() * 220;
+          const origin = flagship ? barrelPosition(baseAngle, index < projectileCount / 2 ? -1 : 1)
+            : { x: state.player.x, y: state.player.y };
           state.bullets.push({
-            x: state.player.x, y: state.player.y,
+            x: origin.x, y: origin.y,
             vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
             damage: .5 + state.damageUpgrade * .25, radius: 2.5, shred: true
           });
@@ -1885,25 +2069,29 @@
         const charge = state.chargeBeamCharge;
         if (charge <= 0) return;
         const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
-        const origin = chargeBeamOrbPosition(angle);
-        const originX = origin.x;
-        const originY = origin.y;
+        const beamOrigins = state.selectedShip === 'flagship'
+          ? [-1, 1].map(side => barrelPosition(angle, side))
+          : [chargeBeamOrbPosition(angle)];
+        const beams = beamOrigins.map(origin => ({
+          x: origin.x, y: origin.y, angle,
+          damageRate: chargeBeamDamageRate(charge) * charge * weaponDamageMultiplier()
+        }));
         state.chargeBeamShot = {
-          x: originX, y: originY, angle, charge,
-          damageRate: chargeBeamDamageRate(charge) * charge * weaponDamageMultiplier(),
-          timer: 1
+          ...beams[0], charge, timer: 1, beams
         };
 
         const shardCount = Math.min(120, Math.max(1, Math.floor(charge * 8)));
-        const rotation = Math.random() * Math.PI * 2;
-        for (let index = 0; index < shardCount; index++) {
-          const shardAngle = rotation + index * Math.PI * 2 / shardCount;
-          const speed = 220 + Math.random() * 180;
-          state.bullets.push({
-            x: originX, y: originY,
-            vx: Math.cos(shardAngle) * speed, vy: Math.sin(shardAngle) * speed,
-            damage: .35 + state.damageUpgrade * .15, radius: 2.5, chargeShard: true
-          });
+        for (const origin of beamOrigins) {
+          const rotation = Math.random() * Math.PI * 2;
+          for (let index = 0; index < shardCount; index++) {
+            const shardAngle = rotation + index * Math.PI * 2 / shardCount;
+            const speed = 220 + Math.random() * 180;
+            state.bullets.push({
+              x: origin.x, y: origin.y,
+              vx: Math.cos(shardAngle) * speed, vy: Math.sin(shardAngle) * speed,
+              damage: .35 + state.damageUpgrade * .15, radius: 2.5, chargeShard: true
+            });
+          }
         }
       }
 
@@ -1923,7 +2111,7 @@
 
       function updateChargeHeat(dt) {
         const charge = state.chargeBeamCharge;
-        if (state.selectedWeapon !== 'chargebeam' || charge <= 10) return;
+        if (state.selectedWeapon !== 'chargebeam' || charge <= 10 || state.selectedShip === 'flagship') return;
         const aimAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
         const angle = aimAngle + Math.PI;
         const origin = chargeBeamOrbPosition(aimAngle);
@@ -1955,29 +2143,31 @@
         const beam = state.chargeBeamShot;
         if (!beam) return;
         beam.timer -= dt;
-        const directionX = Math.cos(beam.angle);
-        const directionY = Math.sin(beam.angle);
         const beamLength = Math.hypot(state.width, state.height);
-        for (const enemy of state.enemies) {
-          const relativeX = enemy.x - beam.x;
-          const relativeY = enemy.y - beam.y;
-          const along = relativeX * directionX + relativeY * directionY;
-          if (along < 0 || along > beamLength) continue;
-          const nearestX = beam.x + directionX * along;
-          const nearestY = beam.y + directionY * along;
-          if (Math.hypot(enemy.x - nearestX, enemy.y - nearestY) < enemy.radius + 12) {
-            damageEnemy(enemy, beam.damageRate * dt);
+        for (const ray of beam.beams || [beam]) {
+          const directionX = Math.cos(ray.angle);
+          const directionY = Math.sin(ray.angle);
+          for (const enemy of state.enemies) {
+            const relativeX = enemy.x - ray.x;
+            const relativeY = enemy.y - ray.y;
+            const along = relativeX * directionX + relativeY * directionY;
+            if (along < 0 || along > beamLength) continue;
+            const nearestX = ray.x + directionX * along;
+            const nearestY = ray.y + directionY * along;
+            if (Math.hypot(enemy.x - nearestX, enemy.y - nearestY) < enemy.radius + 12) {
+              damageEnemy(enemy, ray.damageRate * dt);
+            }
           }
-        }
-        if (state.boss) {
-          const relativeX = state.boss.x - beam.x;
-          const relativeY = state.boss.y - beam.y;
-          const along = relativeX * directionX + relativeY * directionY;
-          if (along >= 0 && along <= beamLength) {
-            const nearestX = beam.x + directionX * along;
-            const nearestY = beam.y + directionY * along;
-            if (Math.hypot(state.boss.x - nearestX, state.boss.y - nearestY) < state.boss.radius + 12) {
-              damageBoss(beam.damageRate * dt);
+          if (state.boss) {
+            const relativeX = state.boss.x - ray.x;
+            const relativeY = state.boss.y - ray.y;
+            const along = relativeX * directionX + relativeY * directionY;
+            if (along >= 0 && along <= beamLength) {
+              const nearestX = ray.x + directionX * along;
+              const nearestY = ray.y + directionY * along;
+              if (Math.hypot(state.boss.x - nearestX, state.boss.y - nearestY) < state.boss.radius + 12) {
+                damageBoss(ray.damageRate * dt);
+              }
             }
           }
         }
@@ -2023,6 +2213,37 @@
         ctx.shadowBlur = 0;
         ctx.fillStyle = '#2c605a';
         ctx.beginPath(); ctx.arc(0, 0, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+
+      function drawFlagshipDrone(drone) {
+        ctx.save();
+        ctx.translate(drone.x, drone.y);
+        ctx.shadowBlur = 14;
+        ctx.shadowColor = '#72dfff';
+        ctx.fillStyle = '#a0eeff';
+        ctx.beginPath();
+        ctx.moveTo(0, -9); ctx.lineTo(8, 0); ctx.lineTo(0, 9); ctx.lineTo(-8, 0);
+        ctx.closePath(); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#286477';
+        ctx.beginPath(); ctx.arc(0, 0, 2.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+
+      function drawCloakMeter() {
+        const radius = state.player.radius + 9;
+        const progress = state.cloakCharge / 4;
+        ctx.save();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(80, 177, 219, .28)';
+        ctx.beginPath(); ctx.arc(state.player.x, state.player.y, radius, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = state.cloakActive ? '#80e7ff' : '#56bfe9';
+        ctx.shadowColor = '#49c8f4';
+        ctx.shadowBlur = state.cloakActive ? 14 : 7;
+        ctx.beginPath();
+        ctx.arc(state.player.x, state.player.y, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+        ctx.stroke();
         ctx.restore();
       }
 
@@ -2342,6 +2563,25 @@
       function update(dt) {
         if (state.levelUpPaused) return;
         state.elapsed += dt;
+        if (state.selectedShip === 'stealth') {
+          if (keys.has('q') && state.cloakCharge > 0) {
+            state.cloakCharge = Math.max(0, state.cloakCharge - dt);
+            state.cloakActive = state.cloakCharge > 0;
+          } else {
+            state.cloakActive = false;
+            state.cloakCharge = Math.min(4, state.cloakCharge + dt / 12);
+          }
+        } else {
+          state.cloakActive = false;
+          state.cloakCharge = 4;
+        }
+        if (state.selectedShip === 'flagship' && state.flagshipShield <= 0) {
+          state.flagshipShieldTimer = Math.max(0, state.flagshipShieldTimer - dt);
+          if (state.flagshipShieldTimer === 0) {
+            state.flagshipShield = 1;
+            paintLives();
+          }
+        }
         if (!state.bossSpawned && state.bossCountdown === null) state.sectorElapsed += dt;
         const newWave = state.sectorBase + Math.floor(state.sectorElapsed / 22);
         if (newWave !== state.wave) {
@@ -2372,6 +2612,7 @@
         state.player.y = Math.max(20, Math.min(state.height - 20, state.player.y));
         state.player.moving = Math.hypot(state.player.x - movementStartX, state.player.y - movementStartY) > .1;
         state.player.invulnerable = Math.max(0, state.player.invulnerable - dt);
+        updateFlagshipDrone(dt);
         state.secondaryCooldown = Math.max(0, state.secondaryCooldown - dt);
         updateFractalDrive(dt);
         updatePlasmaGenerator(dt);
@@ -2391,41 +2632,47 @@
         state.beamActive = firing && state.selectedWeapon === 'beam';
         state.shotTimer -= dt;
         if (state.beamActive) {
-          const aimX = state.aim.x - state.player.x;
-          const aimY = state.aim.y - state.player.y;
-          const aimLength = Math.hypot(aimX, aimY) || 1;
-          const directionX = aimX / aimLength;
-          const directionY = aimY / aimLength;
-          for (const enemy of state.enemies) {
-            const relativeX = enemy.x - state.player.x;
-            const relativeY = enemy.y - state.player.y;
-            const alongBeam = relativeX * directionX + relativeY * directionY;
-            if (alongBeam < 0 || alongBeam > 150) continue;
-            const nearestX = state.player.x + directionX * alongBeam;
-            const nearestY = state.player.y + directionY * alongBeam;
-            if (Math.hypot(enemy.x - nearestX, enemy.y - nearestY) < enemy.radius + 3) {
-              damageEnemy(enemy, .75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
+          const aimAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
+          const beams = state.selectedShip === 'flagship'
+            ? [-1, 1].map(side => {
+              const origin = barrelPosition(aimAngle, side);
+              return { ...origin, angle: aimAngle - side * .07 };
+            })
+            : [{ x: state.player.x, y: state.player.y, angle: aimAngle }];
+          for (const beam of beams) {
+            const directionX = Math.cos(beam.angle);
+            const directionY = Math.sin(beam.angle);
+            for (const enemy of state.enemies) {
+              const relativeX = enemy.x - beam.x;
+              const relativeY = enemy.y - beam.y;
+              const alongBeam = relativeX * directionX + relativeY * directionY;
+              if (alongBeam < 0 || alongBeam > 150) continue;
+              const nearestX = beam.x + directionX * alongBeam;
+              const nearestY = beam.y + directionY * alongBeam;
+              if (Math.hypot(enemy.x - nearestX, enemy.y - nearestY) < enemy.radius + 3) {
+                damageEnemy(enemy, .75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
+              }
             }
-          }
-          if (state.boss) {
-            const relativeX = state.boss.x - state.player.x;
-            const relativeY = state.boss.y - state.player.y;
-            const alongBeam = relativeX * directionX + relativeY * directionY;
-            if (alongBeam >= 0 && alongBeam <= 150) {
-              const nearestX = state.player.x + directionX * alongBeam;
-              const nearestY = state.player.y + directionY * alongBeam;
-              if (Math.hypot(state.boss.x - nearestX, state.boss.y - nearestY) < state.boss.radius + 3) {
-                damageBoss(.75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
+            if (state.boss) {
+              const relativeX = state.boss.x - beam.x;
+              const relativeY = state.boss.y - beam.y;
+              const alongBeam = relativeX * directionX + relativeY * directionY;
+              if (alongBeam >= 0 && alongBeam <= 150) {
+                const nearestX = beam.x + directionX * alongBeam;
+                const nearestY = beam.y + directionY * alongBeam;
+                if (Math.hypot(state.boss.x - nearestX, state.boss.y - nearestY) < state.boss.radius + 3) {
+                  damageBoss(.75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
+                }
               }
             }
           }
         } else if (firing && state.shotTimer <= 0 && state.selectedWeapon !== 'chargebeam') {
           if (state.selectedWeapon === 'missile') {
             fireMissiles();
-            state.shotTimer = primaryFireInterval(1.15);
+            state.shotTimer = primaryFireInterval(1.15 / (state.selectedShip === 'flagship' ? 1.5 : 1));
           } else if (state.selectedWeapon === 'shred') {
             fireShredBurst();
-            state.shotTimer = primaryFireInterval(.65);
+            state.shotTimer = primaryFireInterval(.65 / (state.selectedShip === 'flagship' ? .8 : 1));
           } else if (state.selectedWeapon === 'grenade') {
             fireGrenadeSalvo();
             state.shotTimer = primaryFireInterval(.8);
@@ -2434,10 +2681,10 @@
             state.shotTimer = primaryFireInterval(.12);
           } else if (state.selectedWeapon === 'flares') {
             fireFlare();
-            state.shotTimer = primaryFireInterval(1.5);
+            state.shotTimer = primaryFireInterval(1.5 / (state.selectedShip === 'flagship' ? 1.5 : 1));
           } else {
             shoot();
-            state.shotTimer = primaryFireInterval(.19);
+            state.shotTimer = primaryFireInterval(.19 / (state.selectedShip === 'flagship' ? 1.5 : 1));
           }
         }
         if (state.levelUpPaused) return;
@@ -2492,6 +2739,7 @@
           bullet.x += bullet.vx * dt;
           bullet.y += bullet.vy * dt;
         }
+        updateDefenseShots(dt);
         if (state.droneMode === 'support' && state.upgrades.includes('support-drones')) {
           for (const bullet of state.enemyBullets) {
             if (state.orbitalDrones.some(drone => Math.hypot(drone.x - bullet.x, drone.y - bullet.y) < 12)) {
@@ -2629,7 +2877,7 @@
             enemy.vx = (enemy.x - previousX) / dt;
             enemy.vy = (enemy.y - previousY) / dt;
           }
-          if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < enemy.radius + state.player.radius && state.player.invulnerable <= 0) {
+          if (Math.hypot(enemy.x - state.player.x, enemy.y - state.player.y) < enemy.radius + state.player.radius && !playerIsProtected()) {
             if (damagePlayer('#c9ef77', 22)) return;
             enemy.y = state.height + 200;
           }
@@ -2680,7 +2928,7 @@
           }
         }
         for (const bullet of state.enemyBullets) {
-          if (Math.hypot(bullet.x - state.player.x, bullet.y - state.player.y) < bullet.radius + state.player.radius && state.player.invulnerable <= 0) {
+          if (Math.hypot(bullet.x - state.player.x, bullet.y - state.player.y) < bullet.radius + state.player.radius && !playerIsProtected()) {
             bullet.y = state.height + 20;
             if (damagePlayer('#ff765e', 18)) return;
           }
@@ -2752,22 +3000,24 @@
         if (state.chargeBeamShot) {
           const beam = state.chargeBeamShot;
           const length = Math.hypot(state.width, state.height);
-          ctx.save();
-          ctx.lineCap = 'round';
-          ctx.shadowColor = '#46c9ff'; ctx.shadowBlur = 24;
-          ctx.strokeStyle = 'rgba(57, 178, 255, .72)';
-          ctx.lineWidth = (10 + beam.charge * 3) * weaponSizeMultiplier();
-          ctx.beginPath();
-          ctx.moveTo(beam.x, beam.y);
-          ctx.lineTo(beam.x + Math.cos(beam.angle) * length, beam.y + Math.sin(beam.angle) * length);
-          ctx.stroke();
-          ctx.strokeStyle = '#d7f6ff';
-          ctx.lineWidth = (3 + beam.charge) * weaponSizeMultiplier();
-          ctx.beginPath();
-          ctx.moveTo(beam.x, beam.y);
-          ctx.lineTo(beam.x + Math.cos(beam.angle) * length, beam.y + Math.sin(beam.angle) * length);
-          ctx.stroke();
-          ctx.restore();
+          for (const ray of beam.beams || [beam]) {
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.shadowColor = '#46c9ff'; ctx.shadowBlur = 24;
+            ctx.strokeStyle = 'rgba(57, 178, 255, .72)';
+            ctx.lineWidth = (10 + beam.charge * 3) * weaponSizeMultiplier();
+            ctx.beginPath();
+            ctx.moveTo(ray.x, ray.y);
+            ctx.lineTo(ray.x + Math.cos(ray.angle) * length, ray.y + Math.sin(ray.angle) * length);
+            ctx.stroke();
+            ctx.strokeStyle = '#d7f6ff';
+            ctx.lineWidth = (3 + beam.charge) * weaponSizeMultiplier();
+            ctx.beginPath();
+            ctx.moveTo(ray.x, ray.y);
+            ctx.lineTo(ray.x + Math.cos(ray.angle) * length, ray.y + Math.sin(ray.angle) * length);
+            ctx.stroke();
+            ctx.restore();
+          }
         }
         if (state.secondaryBeam) {
           const beam = state.secondaryBeam;
@@ -2798,10 +3048,18 @@
           const angle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x);
           ctx.strokeStyle = '#96ffe2'; ctx.shadowColor = '#56e1c4'; ctx.shadowBlur = 16;
           ctx.lineWidth = 4 * weaponSizeMultiplier(); ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(state.player.x, state.player.y);
-          ctx.lineTo(state.player.x + Math.cos(angle) * 150, state.player.y + Math.sin(angle) * 150);
-          ctx.stroke();
+          const beams = state.selectedShip === 'flagship'
+            ? [-1, 1].map(side => {
+              const origin = barrelPosition(angle, side);
+              return { ...origin, angle: angle - side * .07 };
+            })
+            : [{ x: state.player.x, y: state.player.y, angle }];
+          for (const beam of beams) {
+            ctx.beginPath();
+            ctx.moveTo(beam.x, beam.y);
+            ctx.lineTo(beam.x + Math.cos(beam.angle) * 150, beam.y + Math.sin(beam.angle) * 150);
+            ctx.stroke();
+          }
         }
         for (const bullet of state.bullets) {
           const angle = Math.atan2(bullet.vy, bullet.vx);
@@ -2827,6 +3085,14 @@
         for (const bullet of state.enemyBullets) {
           ctx.fillStyle = '#ff8068'; ctx.shadowColor = '#ff604f'; ctx.shadowBlur = 14;
           ctx.beginPath(); ctx.arc(bullet.x, bullet.y, bullet.radius, 0, Math.PI * 2); ctx.fill();
+        }
+        for (const shot of state.defenseShots) {
+          ctx.strokeStyle = '#9beeff'; ctx.shadowColor = '#56d9ff'; ctx.shadowBlur = 9;
+          ctx.lineWidth = 2; ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(shot.x, shot.y);
+          ctx.lineTo(shot.x - shot.vx * .018, shot.y - shot.vy * .018);
+          ctx.stroke();
         }
         for (const mine of state.mines) {
           const pulse = .8 + Math.sin(state.elapsed * 16) * .2;
@@ -2855,8 +3121,10 @@
         const shipAngle = Math.atan2(state.aim.y - state.player.y, state.aim.x - state.player.x) + Math.PI / 2;
         if (state.player.invulnerable <= 0 || Math.floor(state.player.invulnerable * 12) % 2 === 0) {
           dronePositions().forEach(drawDrone);
-          drawShip(state.player.x, state.player.y, shipAngle);
+          if (!state.cloakActive) drawShip(state.player.x, state.player.y, shipAngle);
         }
+        if (state.flagshipDrone) drawFlagshipDrone(state.flagshipDrone);
+        if (state.selectedShip === 'stealth') drawCloakMeter();
         if (state.upgrades.includes('plasma-generator') && state.player.moving) {
           ctx.fillStyle = 'rgba(255, 143, 88, .08)';
           ctx.strokeStyle = 'rgba(255, 177, 115, .45)';
@@ -2888,7 +3156,7 @@
           const orbX = state.player.x + Math.cos(aimAngle) * (state.player.radius + 9);
           const orbY = state.player.y + Math.sin(aimAngle) * (state.player.radius + 9);
           const visualCharge = Math.min(state.chargeBeamCharge, 6);
-          if (state.chargeBeamCharge > 10) {
+          if (state.chargeBeamCharge > 10 && state.selectedShip !== 'flagship') {
             ctx.save();
             ctx.translate(orbX, orbY);
             ctx.rotate(aimAngle + Math.PI);
@@ -2965,6 +3233,16 @@
         keys.add(key);
         if (key === ' ' && state.running && state.selectedWeapon === 'entropy' && !event.repeat) {
           activateEntropySiphon();
+        }
+        if (key === ';' && state.running && state.pendingLevelUpPoints > 0 && !event.repeat) {
+          event.preventDefault();
+          if (state.levelUpPaused) {
+            state.levelUpPaused = false;
+            state.menuStep = 'playing';
+            overlay.classList.add('hidden');
+          } else {
+            beginLevelUp();
+          }
         }
         if (key === 'e' && state.running) deployDrone();
         if (key === 'f' && state.running && !event.repeat) toggleDroneMode();
