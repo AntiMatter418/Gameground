@@ -288,6 +288,7 @@
         ownedWeapons: [...new Set([...baseWeapons, ...unlockedWeapons])],
         lives: 3, maxLives: 3, wave: 1, elapsed: 0, sectorElapsed: 0, sectorBase: 1, shotTimer: 0, spawnTimer: 0,
         bossCountdown: null, bossSpawned: false, boss: null, bossSector: 0, nextBossSector: 10,
+        miniBossCountdown: null, miniBossSpawned: false, miniBoss: null, defeatedMiniBosses: [],
         damageUpgrade: 0, speedUpgrade: 0, droneCapacity: 0, drones: [],
         orbitalDrones: [], droneMode: 'orbit', secondaryBeam: null,
         flagshipDrone: null, defenseShots: [], flagshipBarrelIndex: 0,
@@ -672,12 +673,17 @@
 
       function continueAfterShop() {
         state.wave = state.bossSector + 1;
-        state.nextBossSector = state.bossSector + 10;
+        state.nextBossSector = state.bossSector === 10 ? 20
+          : state.bossSector === 20 ? 21
+          : state.nextBossSector;
         state.sectorBase = state.wave;
         state.sectorElapsed = 0;
         state.bossCountdown = null;
         state.bossSpawned = false;
         state.boss = null;
+        state.miniBossCountdown = null;
+        state.miniBossSpawned = false;
+        state.miniBoss = null;
         state.enemies = [];
         state.mines = [];
         state.enemyBullets = [];
@@ -699,6 +705,10 @@
             nearest = enemy;
             nearestDistance = distance;
           }
+        }
+        if (state.miniBoss) {
+          const distance = Math.hypot(state.miniBoss.x - x, state.miniBoss.y - y);
+          if (distance < nearestDistance) nearest = state.miniBoss;
         }
         if (state.boss) {
           const distance = Math.hypot(state.boss.x - x, state.boss.y - y);
@@ -1386,6 +1396,10 @@
         state.nextBossSector = 10;
         state.bossCountdown = null;
         state.bossSpawned = false;
+        state.miniBossCountdown = null;
+        state.miniBossSpawned = false;
+        state.miniBoss = null;
+        state.defeatedMiniBosses = [];
         state.player.x = state.width / 2;
         state.player.y = state.height * .78;
         state.player.speed = ship.speed;
@@ -1538,6 +1552,208 @@
           missileIndex: 0, missileTimer: 0, grenades: [], pulseCount: 0,
           telegraphTimer: 0, laserTimer: 0, laserAngle: 0, laserHitTimer: 0
         };
+      }
+
+      function spawnMiniBoss() {
+        state.miniBossCountdown = null;
+        state.miniBossSpawned = true;
+        state.enemies = [];
+        state.mines = [];
+        state.enemyBullets = [];
+        const hpBySector = { 25: 240, 35: 320, 55: 450, 75: 620 };
+        const maxHp = hpBySector[state.wave] || 240;
+        const movementModes = ['burst', 'follow', 'stealth'];
+        const extraPool = ['nova', 'grenade-rush', 'mine-ring'];
+        const extras = [...extraPool].sort(() => Math.random() - .5).slice(0, 2);
+        const movement = movementModes[Math.floor(Math.random() * movementModes.length)];
+        state.miniBoss = {
+          type: 'mini', movement, extras,
+          x: state.width / 2, y: -45, radius: 28, hp: maxHp, maxHp,
+          phase: 'entrance', attackTimer: 1, turretTimer: 2,
+          beamTimer: 0, beamAngle: 0, beamTelegraph: 0, beamFiring: 0,
+          extraTimer: 3.2, stealthTimer: 0, stealthVisible: true,
+          destination: null, burstMoveTimer: 0, pulseCount: 0,
+          alpha: 1
+        };
+      }
+
+      function fireMiniTurret(mini) {
+        const baseAngle = Math.atan2(state.player.y - mini.y, state.player.x - mini.x);
+        for (const spread of [-.16, 0, .16]) {
+          const angle = baseAngle + spread;
+          state.enemyBullets.push({ x: mini.x, y: mini.y,
+            vx: Math.cos(angle) * 210, vy: Math.sin(angle) * 210, radius: 5 });
+        }
+      }
+
+      function beginMiniBeam(mini) {
+        mini.phase = 'beam-telegraph';
+        mini.beamTelegraph = 0.9;
+        mini.beamAngle = Math.atan2(state.player.y - mini.y, state.player.x - mini.x);
+        mini.attackTimer = 1.2;
+      }
+
+      function fireMiniBeam(mini) {
+        for (let spreadIndex = 0; spreadIndex < 3; spreadIndex++) {
+          const count = 5 + spreadIndex;
+          const delay = spreadIndex * .22;
+          for (let index = 0; index < count; index++) {
+            const angle = mini.beamAngle + (index / (count - 1) - .5) * (.42 + spreadIndex * .1);
+            state.enemyBullets.push({ x: mini.x, y: mini.y,
+              vx: Math.cos(angle) * (205 + spreadIndex * 20),
+              vy: Math.sin(angle) * (205 + spreadIndex * 20),
+              radius: 4.5, beamSpreadDelay: delay });
+          }
+        }
+        mini.beamFiring = .72;
+      }
+
+      function fireMiniExtra(mini, extra) {
+        if (extra === 'nova') {
+          for (let index = 0; index < 12; index++) {
+            const angle = index * Math.PI * 2 / 12 + Math.random() * .08;
+            state.enemyBullets.push({ x: mini.x, y: mini.y,
+              vx: Math.cos(angle) * 220, vy: Math.sin(angle) * 220, radius: 5 });
+          }
+        } else if (extra === 'grenade-rush') {
+          for (let index = 0; index < 3; index++) {
+            const angle = Math.atan2(state.player.y - mini.y, state.player.x - mini.x) + (index - 1) * .18;
+            state.mines.push({ x: mini.x, y: mini.y,
+              vx: Math.cos(angle) * 260, vy: Math.sin(angle) * 260,
+              projectileMine: true, timer: 1.25, radius: 8 });
+          }
+        } else {
+          const count = 10;
+          for (let index = 0; index < count; index++) {
+            const angle = index * Math.PI * 2 / count;
+            state.mines.push({ x: mini.x + Math.cos(angle) * 18, y: mini.y + Math.sin(angle) * 18,
+              timer: 1.35, radius: 7 });
+          }
+        }
+      }
+
+      function damageMiniBoss(damage, impactX, impactY) {
+        const mini = state.miniBoss;
+        if (!mini) return;
+        mini.hp -= damage;
+        if (impactX !== undefined) burst(impactX, impactY, '#9be8f2', 3);
+        if (mini.hp > 0) return;
+        const xpReward = mini.maxHp / 100;
+        state.score += 5000;
+        document.getElementById('score').textContent = formatScore(state.score);
+        burst(mini.x, mini.y, '#9be8f2', 45);
+        state.miniBoss = null;
+        state.miniBossSpawned = false;
+        state.defeatedMiniBosses.push(state.wave);
+        awardExperience(xpReward, false);
+      }
+
+      function updateMiniBoss(dt) {
+        const mini = state.miniBoss;
+        if (!mini) return false;
+
+        if (mini.phase === 'entrance') {
+          const targetY = Math.max(90, state.height * .32);
+          mini.y += Math.min(targetY - mini.y, 90 * dt);
+          if (targetY - mini.y <= 1) {
+            mini.y = targetY;
+            mini.phase = 'moving';
+            mini.attackTimer = 1.4;
+          }
+        }
+
+        mini.turretTimer -= dt;
+        if (mini.turretTimer <= 0) {
+          fireMiniTurret(mini);
+          mini.turretTimer = 2;
+        }
+
+        if (mini.movement === 'burst') {
+          if (mini.phase === 'moving') {
+            if (!mini.destination) {
+              const side = mini.x < state.width / 2 ? state.width - 70 : 70;
+              mini.destination = { x: side, y: 70 + Math.random() * (state.height * .55) };
+            }
+            const dx = mini.destination.x - mini.x;
+            const dy = mini.destination.y - mini.y;
+            const distance = Math.hypot(dx, dy) || 1;
+            const step = Math.min(distance, 260 * dt);
+            mini.x += dx / distance * step;
+            mini.y += dy / distance * step;
+            if (step >= distance) {
+              mini.destination = null;
+              mini.phase = 'burst-pause';
+              mini.burstMoveTimer = 1.1;
+            }
+          } else if (mini.phase === 'burst-pause') {
+            mini.burstMoveTimer -= dt;
+            if (mini.burstMoveTimer <= 0) mini.phase = 'moving';
+          }
+        } else if (mini.movement === 'follow') {
+          const dx = state.player.x - mini.x;
+          const dy = state.player.y - mini.y;
+          const distance = Math.hypot(dx, dy) || 1;
+          if (distance > 215) {
+            mini.x += dx / distance * 75 * dt;
+            mini.y += dy / distance * 75 * dt;
+          } else if (distance < 185) {
+            mini.x -= dx / distance * 75 * dt;
+            mini.y -= dy / distance * 75 * dt;
+          }
+        } else if (mini.movement === 'stealth') {
+          mini.stealthTimer -= dt;
+          if (mini.stealthTimer <= 0) {
+            if (mini.stealthVisible) {
+              mini.stealthVisible = false;
+              mini.alpha = .18;
+              mini.x = 45 + Math.random() * (state.width - 90);
+              mini.y = 70 + Math.random() * (state.height - 140);
+              mini.stealthTimer = 1.8;
+            } else {
+              mini.stealthVisible = true;
+              mini.alpha = 1;
+              mini.x += (Math.random() - .5) * 90;
+              mini.y += (Math.random() - .5) * 70;
+              mini.stealthTimer = 2.2;
+            }
+          }
+        }
+
+        mini.attackTimer -= dt;
+        if (mini.phase !== 'beam-telegraph' && mini.phase !== 'beam-firing' && mini.attackTimer <= 0) {
+          if (Math.random() < .5) {
+            beginMiniBeam(mini);
+          } else {
+            const extra = mini.extras[Math.floor(Math.random() * mini.extras.length)];
+            fireMiniExtra(mini, extra);
+            mini.attackTimer = 2.8;
+          }
+        }
+        if (mini.phase === 'beam-telegraph') {
+          mini.beamTelegraph -= dt;
+          if (mini.beamTelegraph <= 0) {
+            mini.phase = 'beam-firing';
+            mini.beamFiring = .72;
+            fireMiniBeam(mini);
+          }
+        } else if (mini.phase === 'beam-firing') {
+          mini.beamFiring -= dt;
+          const directionX = Math.cos(mini.beamAngle);
+          const directionY = Math.sin(mini.beamAngle);
+          const dx = state.player.x - mini.x;
+          const dy = state.player.y - mini.y;
+          const along = dx * directionX + dy * directionY;
+          const across = Math.abs(dx * directionY - dy * directionX);
+          if (along > 0 && across < 18 && damagePlayer()) return true;
+          if (mini.beamFiring <= 0) {
+            mini.phase = 'moving';
+            mini.attackTimer = 2;
+          }
+        }
+
+        if (Math.hypot(state.player.x - mini.x, state.player.y - mini.y) < state.player.radius + mini.radius
+          && damagePlayer()) return true;
+        return false;
       }
 
       function fireBossVolley(boss) {
@@ -2036,6 +2252,15 @@
           const across = Math.abs(dx * directionY - dy * directionX);
           if (across < enemy.radius + 12) damageEnemy(enemy, beam.damageRate * weaponDamageMultiplier() * dt);
         }
+        if (state.miniBoss) {
+          const dx = state.miniBoss.x - beam.x;
+          const dy = state.miniBoss.y - beam.y;
+          const along = dx * directionX + dy * directionY;
+          const across = Math.abs(dx * directionY - dy * directionX);
+          if (along >= 0 && along <= length && across < state.miniBoss.radius + 12) {
+            damageMiniBoss(beam.damageRate * weaponDamageMultiplier() * dt);
+          }
+        }
         if (state.boss) {
           const dx = state.boss.x - beam.x;
           const dy = state.boss.y - beam.y;
@@ -2156,6 +2381,18 @@
             const nearestY = ray.y + directionY * along;
             if (Math.hypot(enemy.x - nearestX, enemy.y - nearestY) < enemy.radius + 12) {
               damageEnemy(enemy, ray.damageRate * dt);
+            }
+          }
+          if (state.miniBoss) {
+            const relativeX = state.miniBoss.x - ray.x;
+            const relativeY = state.miniBoss.y - ray.y;
+            const along = relativeX * directionX + relativeY * directionY;
+            if (along >= 0 && along <= beamLength) {
+              const nearestX = ray.x + directionX * along;
+              const nearestY = ray.y + directionY * along;
+              if (Math.hypot(state.miniBoss.x - nearestX, state.miniBoss.y - nearestY) < state.miniBoss.radius + 12) {
+                damageMiniBoss(ray.damageRate * dt);
+              }
             }
           }
           if (state.boss) {
@@ -2582,16 +2819,29 @@
             paintLives();
           }
         }
-        if (!state.bossSpawned && state.bossCountdown === null) state.sectorElapsed += dt;
+        if (!state.bossSpawned && state.bossCountdown === null
+          && !state.miniBossSpawned && state.miniBossCountdown === null) state.sectorElapsed += dt;
         const newWave = state.sectorBase + Math.floor(state.sectorElapsed / 22);
         if (newWave !== state.wave) {
           state.wave = newWave;
           document.getElementById('wave').textContent = String(state.wave).padStart(2, '0');
         }
-        if (state.wave >= state.nextBossSector && state.bossCountdown === null && !state.bossSpawned) state.bossCountdown = 7;
+        if ((state.wave === 10 || state.wave === 20)
+          && state.nextBossSector === state.wave
+          && state.bossCountdown === null
+          && !state.bossSpawned) state.bossCountdown = 7;
         if (state.bossCountdown !== null) {
           state.bossCountdown -= dt;
           if (state.bossCountdown <= 0) spawnBoss();
+        }
+        if ([25, 35, 55, 75].includes(state.wave)
+          && !state.defeatedMiniBosses.includes(state.wave)
+          && state.miniBossCountdown === null
+          && !state.miniBossSpawned
+          && !state.bossSpawned) state.miniBossCountdown = 6;
+        if (state.miniBossCountdown !== null) {
+          state.miniBossCountdown -= dt;
+          if (state.miniBossCountdown <= 0) spawnMiniBoss();
         }
 
         const movementStartX = state.player.x;
@@ -2653,6 +2903,18 @@
                 damageEnemy(enemy, .75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
               }
             }
+              if (state.miniBoss) {
+              const relativeX = state.miniBoss.x - beam.x;
+              const relativeY = state.miniBoss.y - beam.y;
+              const alongBeam = relativeX * directionX + relativeY * directionY;
+              if (alongBeam >= 0 && alongBeam <= 150) {
+                const nearestX = beam.x + directionX * alongBeam;
+                const nearestY = beam.y + directionY * alongBeam;
+                if (Math.hypot(state.miniBoss.x - nearestX, state.miniBoss.y - nearestY) < state.miniBoss.radius + 3) {
+                  damageMiniBoss(.75 * (1 + state.damageUpgrade) * weaponDamageMultiplier() * dt);
+                }
+              }
+            }
             if (state.boss) {
               const relativeX = state.boss.x - beam.x;
               const relativeY = state.boss.y - beam.y;
@@ -2702,7 +2964,10 @@
         updateOrbitalDrones(dt);
         updateDrones(dt);
 
-        if (state.wave % 10 !== 0 && !state.bossSpawned) {
+        if (state.wave % 10 !== 0
+          && !state.bossSpawned
+          && !state.miniBossSpawned
+          && state.miniBossCountdown === null) {
           state.spawnTimer -= dt;
           if (state.spawnTimer <= 0) {
             spawnEnemy();
@@ -2750,6 +3015,10 @@
         }
         state.enemyBullets = state.enemyBullets.filter(b => !b.expired && b.x > -10 && b.x < state.width + 10 && b.y > -10 && b.y < state.height + 10);
         for (const mine of state.mines) {
+          if (mine.projectileMine) {
+            mine.x += (mine.vx || 0) * dt;
+            mine.y += (mine.vy || 0) * dt;
+          }
           mine.timer -= dt;
           if (mine.timer <= 0) {
             const rotation = Math.random() * Math.PI * 2;
@@ -2787,6 +3056,7 @@
         }
         state.pickups = state.pickups.filter(pickup => !pickup.collected && pickup.timer > 0 && pickup.y < state.height + pickup.radius);
 
+        if (updateMiniBoss(dt)) return;
         if (updateBoss(dt)) return;
 
         for (const enemy of state.enemies) {
@@ -2918,6 +3188,14 @@
               break;
             }
           }
+          if (state.miniBoss && bullet.y > -50
+            && Math.hypot(bullet.x - state.miniBoss.x, bullet.y - state.miniBoss.y) < state.miniBoss.radius + bullet.radius) {
+            const impactX = bullet.x;
+            const impactY = bullet.y;
+            bullet.y = -100;
+            damageMiniBoss(bullet.damage || 1, impactX, impactY);
+            if (state.levelUpPaused) return;
+          }
           if (state.boss && bullet.y > -50
             && Math.hypot(bullet.x - state.boss.x, bullet.y - state.boss.y) < state.boss.radius + bullet.radius) {
             const impactX = bullet.x;
@@ -2940,6 +3218,50 @@
           particle.life -= dt;
         }
         state.particles = state.particles.filter(p => p.life > 0);
+      }
+
+      function drawMiniBoss(mini) {
+        if (!mini) return;
+        ctx.save();
+        ctx.globalAlpha = mini.alpha || 1;
+        ctx.translate(mini.x, mini.y);
+        ctx.rotate(state.elapsed * .25);
+        ctx.shadowColor = '#62d5dc'; ctx.shadowBlur = 20;
+        ctx.fillStyle = '#385b61';
+        ctx.beginPath();
+        ctx.moveTo(0, -mini.radius);
+        ctx.lineTo(mini.radius * .85, -mini.radius * .25);
+        ctx.lineTo(mini.radius * .55, mini.radius);
+        ctx.lineTo(-mini.radius * .55, mini.radius);
+        ctx.lineTo(-mini.radius * .85, -mini.radius * .25);
+        ctx.closePath(); ctx.fill();
+        ctx.rotate(-state.elapsed * .5);
+        ctx.strokeStyle = '#a8edf0'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, mini.radius * .58, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+
+        if (mini.phase === 'beam-telegraph') {
+          const endX = mini.x + Math.cos(mini.beamAngle) * Math.hypot(state.width, state.height);
+          const endY = mini.y + Math.sin(mini.beamAngle) * Math.hypot(state.height, state.width);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(168, 237, 240, .28)'; ctx.lineWidth = 10;
+          ctx.beginPath(); ctx.moveTo(mini.x, mini.y); ctx.lineTo(endX, endY); ctx.stroke();
+          ctx.restore();
+        } else if (mini.phase === 'beam-firing') {
+          const endX = mini.x + Math.cos(mini.beamAngle) * Math.hypot(state.width, state.height);
+          const endY = mini.y + Math.sin(mini.beamAngle) * Math.hypot(state.height, state.width);
+          ctx.save(); ctx.shadowColor = '#62d5dc'; ctx.shadowBlur = 18;
+          ctx.strokeStyle = '#baf4f4'; ctx.lineWidth = 18;
+          ctx.beginPath(); ctx.moveTo(mini.x, mini.y); ctx.lineTo(endX, endY); ctx.stroke();
+          ctx.restore();
+        }
+
+        const barWidth = 220;
+        const barX = state.width / 2 - barWidth / 2;
+        ctx.fillStyle = 'rgba(8, 12, 14, .8)'; ctx.fillRect(barX, 14, barWidth, 10);
+        ctx.fillStyle = '#62d5dc'; ctx.fillRect(barX + 1, 15, (barWidth - 2) * Math.max(0, mini.hp / mini.maxHp), 8);
+        ctx.fillStyle = '#edf4ee'; ctx.font = '500 9px "DM Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(`MINI-BOSS / ${mini.movement.toUpperCase()}`, state.width / 2, 38);
       }
 
       function render(dt) {
@@ -3037,6 +3359,12 @@
           ctx.stroke();
           ctx.restore();
         }
+        if (state.miniBossCountdown !== null) {
+          ctx.fillStyle = '#62d5dc';
+          ctx.font = '500 11px "DM Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`MINI-BOSS IN ${Math.ceil(state.miniBossCountdown)}`, state.width / 2, 28);
+        }
         if (state.bossCountdown !== null) {
           ctx.fillStyle = '#ffc06b';
           ctx.font = '500 11px "DM Mono", monospace';
@@ -3112,6 +3440,7 @@
         ctx.shadowBlur = 0;
         for (const enemy of state.enemies) drawEnemy(enemy);
         drawBoss();
+        drawMiniBoss(state.miniBoss);
         for (const particle of state.particles) {
           ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife);
           ctx.fillStyle = particle.color;
@@ -3256,10 +3585,17 @@
           state.wave++;
           state.sectorBase = state.wave;
           state.sectorElapsed = 0;
-          state.nextBossSector = Math.max(state.nextBossSector, Math.ceil(state.wave / 10) * 10);
+          state.nextBossSector = state.wave === 10 || state.wave === 20
+            ? state.wave
+            : state.wave < 10 ? 10
+            : state.wave < 20 ? 20
+            : 21;
           state.bossCountdown = null;
           state.bossSpawned = false;
           state.boss = null;
+          state.miniBossCountdown = null;
+          state.miniBossSpawned = false;
+          state.miniBoss = null;
           state.enemies = [];
           state.mines = [];
           state.enemyBullets = [];
