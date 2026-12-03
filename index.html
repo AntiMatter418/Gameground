@@ -674,7 +674,8 @@
       function continueAfterShop() {
         state.wave = state.bossSector + 1;
         state.nextBossSector = state.bossSector === 10 ? 20
-          : state.bossSector === 20 ? 21
+          : state.bossSector === 20 ? 30
+            : state.bossSector === 30 ? 31
           : state.nextBossSector;
         state.sectorBase = state.wave;
         state.sectorElapsed = 0;
@@ -921,7 +922,7 @@
         const count = 4 + Math.floor(Math.random() * 2);
         for (let index = 0; index < count; index++) {
           const angle = Math.random() * Math.PI * 2;
-          const distance = Math.sqrt(Math.random()) * 50;
+          const distance = Math.sqrt(Math.random()) * 100;
           const target = {
             x: flare.x + Math.cos(angle) * distance,
             y: flare.y + Math.sin(angle) * distance,
@@ -945,7 +946,7 @@
       }
 
       function detonateFlareMissile(target) {
-        const blastRadius = 24;
+        const blastRadius = 50;
         burst(target.x, target.y, '#ff8b7b', 8);
         for (const enemy of state.enemies) {
           if (!enemy.dead && Math.hypot(enemy.x - target.x, enemy.y - target.y) < blastRadius + enemy.radius) {
@@ -1542,18 +1543,144 @@
         state.mines = [];
         state.enemyBullets = [];
         const sector20Boss = state.bossSector === 20;
+        const sector30Boss = state.bossSector === 30;
         state.boss = {
-          type: sector20Boss ? 'orbital' : 'warden',
-          x: state.width / 2, y: sector20Boss ? -54 : 58, radius: sector20Boss ? 48 : 42,
-          hp: sector20Boss ? 620 : 360, maxHp: sector20Boss ? 620 : 360,
+          type: sector30Boss ? 'wall' : sector20Boss ? 'orbital' : 'warden',
+          x: state.width / 2, y: sector30Boss ? 112 : sector20Boss ? -54 : 58,
+          radius: sector30Boss ? 22 : sector20Boss ? 48 : 42,
+          hp: sector30Boss ? 900 : sector20Boss ? 620 : 360,
+          maxHp: sector30Boss ? 900 : sector20Boss ? 620 : 360,
           facing: Math.PI,
-          phase: sector20Boss ? 'entrance' : 'attack', attackIndex: 0, attackTimer: .8, volleyCount: 0,
+          phase: sector20Boss ? 'entrance' : sector30Boss ? 'wall' : 'attack', attackIndex: 0, attackTimer: .8, volleyCount: 0,
           destination: null, circles: [], missiles: [], explosions: [],
           missileIndex: 0, missileTimer: 0, grenades: [], pulseCount: 0,
-          telegraphTimer: 0, laserTimer: 0, laserAngle: 0, laserHitTimer: 0
+          telegraphTimer: 0, laserTimer: 0, laserAngle: 0, laserHitTimer: 0,
+          wallWidth: state.width * .94, wallHeight: 116,
+          wallDelayedBursts: [],
+          turrets: sector30Boss ? [0, 1, 2, 3].map(index => ({
+            x: state.width * (.14 + index * .24), y: 58, attack: null,
+            cooldown: 0, startDelay: 1.2 + index * .55
+          })) : []
         };
       }
 
+
+      function fireWallRadial(x, y, count, speed, radius = 5) {
+        const rotation = Math.random() * Math.PI * 2;
+        for (let index = 0; index < count; index++) {
+          const angle = rotation + index * Math.PI * 2 / count;
+          state.enemyBullets.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, radius });
+        }
+      }
+
+      function fireWallBarrageBurst(turret, count) {
+        const baseAngle = Math.atan2(state.player.y - turret.y, state.player.x - turret.x);
+        for (let index = 0; index < count; index++) {
+          const spread = count === 1 ? 0 : (index / (count - 1) - .5) * .8;
+          const angle = baseAngle + spread;
+          state.enemyBullets.push({ x: turret.x, y: turret.y,
+            vx: Math.cos(angle) * 245, vy: Math.sin(angle) * 245, radius: 5 });
+        }
+      }
+
+      function fireWallBeamShards(turret) {
+        for (let distance = 75; distance < turret.beamLength; distance += 75) {
+          const x = turret.x + Math.cos(turret.beamAngle) * distance;
+          const y = turret.y + Math.sin(turret.beamAngle) * distance;
+          for (const direction of [-1, 1]) {
+            const angle = turret.beamAngle + direction * Math.PI / 2;
+            state.enemyBullets.push({ x, y, vx: Math.cos(angle) * 225, vy: Math.sin(angle) * 225,
+              radius: 5, delay: .35 });
+          }
+        }
+      }
+
+      function beginWallTurretAttack(turret) {
+        const attack = ['missile', 'barrage', 'beam', 'mine'][Math.floor(Math.random() * 4)];
+        if (attack === 'missile') {
+          const targetX = state.player.x;
+          const targetY = state.player.y;
+          const angle = Math.atan2(targetY - turret.y, targetX - turret.x);
+          state.enemyBullets.push({ x: turret.x, y: turret.y,
+            vx: Math.cos(angle) * 620, vy: Math.sin(angle) * 620, radius: 8,
+            wallMissile: true, targetX, targetY, timer: 4 });
+          turret.cooldown = 6.5;
+        } else if (attack === 'barrage') {
+          turret.attack = { type: 'barrage', burstIndex: 0, timer: 0 };
+        } else if (attack === 'beam') {
+          const dx = state.player.x - turret.x;
+          const dy = state.player.y - turret.y;
+          turret.attack = {
+            type: 'beam', phase: 'telegraph', timer: 1,
+            beamAngle: Math.atan2(dy, dx), beamLength: Math.hypot(dx, dy)
+          };
+        } else {
+          const angle = Math.atan2(state.player.y - turret.y, state.player.x - turret.x);
+          state.mines.push({
+            x: turret.x, y: turret.y,
+            vx: Math.cos(angle) * 180, vy: Math.sin(angle) * 180,
+            projectileMine: true, splitCount: 6, timer: 1.4, radius: 16
+          });
+          turret.cooldown = 6.5;
+        }
+      }
+
+      function updateWallBoss(dt) {
+        const boss = state.boss;
+        for (const burst of boss.wallDelayedBursts) {
+          burst.timer -= dt;
+          if (burst.timer <= 0) {
+            fireWallRadial(burst.x, burst.y, burst.count, burst.speed);
+            burst.expired = true;
+          }
+        }
+        boss.wallDelayedBursts = boss.wallDelayedBursts.filter(burst => !burst.expired);
+
+        for (const turret of boss.turrets) {
+          if (!turret.attack) {
+            if (turret.startDelay > 0) {
+              turret.startDelay -= dt;
+              continue;
+            }
+            turret.cooldown -= dt;
+            if (turret.cooldown <= 0) beginWallTurretAttack(turret);
+          }
+          const attack = turret.attack;
+          if (!attack) continue;
+          attack.timer -= dt;
+          if (attack.type === 'barrage' && attack.timer <= 0) {
+            const burstSizes = [4, 5, 4, 3];
+            fireWallBarrageBurst(turret, burstSizes[attack.burstIndex]);
+            attack.burstIndex++;
+            if (attack.burstIndex >= burstSizes.length) {
+              turret.attack = null;
+              turret.cooldown = 5.3;
+            } else {
+              attack.timer = .4;
+            }
+          } else if (attack.type === 'beam') {
+            if (attack.phase === 'telegraph' && attack.timer <= 0) {
+              attack.phase = 'firing';
+              attack.timer = .65;
+            } else if (attack.phase === 'firing') {
+              const dx = state.player.x - turret.x;
+              const dy = state.player.y - turret.y;
+              const along = dx * Math.cos(attack.beamAngle) + dy * Math.sin(attack.beamAngle);
+              const across = Math.abs(dx * Math.sin(attack.beamAngle) - dy * Math.cos(attack.beamAngle));
+              if (along >= 0 && along <= attack.beamLength && across < 24 && damagePlayer()) return true;
+              if (attack.timer <= 0) {
+                fireWallBeamShards({ ...turret, beamAngle: attack.beamAngle, beamLength: attack.beamLength });
+                turret.attack = null;
+                turret.cooldown = 4.85;
+              }
+            }
+          }
+        }
+
+        if (Math.hypot(state.player.x - boss.x, state.player.y - boss.y) < state.player.radius + boss.radius
+          && damagePlayer()) return true;
+        return false;
+      }
       function spawnMiniBoss() {
         state.miniBossCountdown = null;
         state.miniBossSpawned = true;
@@ -2081,6 +2208,7 @@
       function updateBoss(dt) {
         const boss = state.boss;
         if (!boss) return false;
+        if (boss.type === 'wall') return updateWallBoss(dt);
         if (boss.type === 'orbital') return updateOrbitalBoss(dt);
 
         if (boss.phase === 'turn') {
@@ -2465,26 +2593,84 @@
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(angle);
+        const flagship = state.selectedShip === 'flagship';
+        const stealth = state.selectedShip === 'stealth';
         ctx.scale(state.player.radius / 13, state.player.radius / 13);
         ctx.shadowBlur = 18;
-        ctx.shadowColor = '#c9ef77';
-        ctx.fillStyle = '#d6f49b';
+        ctx.shadowColor = flagship ? '#93dfcb' : stealth ? '#76b9e8' : '#c9ef77';
+        ctx.fillStyle = flagship ? '#9bd8c3' : stealth ? '#a9c8dc' : '#d6f49b';
         ctx.beginPath();
-        ctx.moveTo(0, -17);
-        ctx.lineTo(12, 12);
-        ctx.lineTo(4, 9);
-        ctx.lineTo(0, 13);
-        ctx.lineTo(-4, 9);
-        ctx.lineTo(-12, 12);
+        if (flagship) {
+          ctx.moveTo(0, -27);
+          ctx.lineTo(-8, -8);
+          ctx.lineTo(-15, -12);
+          ctx.lineTo(-19, 1);
+          ctx.lineTo(-25, -4);
+          ctx.lineTo(-25, 10);
+          ctx.lineTo(-11, 20);
+          ctx.lineTo(-4, 10);
+          ctx.lineTo(0, 16);
+          ctx.lineTo(4, 10);
+          ctx.lineTo(11, 20);
+          ctx.lineTo(25, 10);
+          ctx.lineTo(25, -4);
+          ctx.lineTo(19, 1);
+          ctx.lineTo(15, -12);
+          ctx.lineTo(8, -8);
+        } else if (stealth) {
+          ctx.moveTo(0, -20);
+          ctx.lineTo(-6, -2);
+          ctx.lineTo(-14, 7);
+          ctx.lineTo(-13, 14);
+          ctx.lineTo(-4, 10);
+          ctx.lineTo(0, 14);
+          ctx.lineTo(4, 10);
+          ctx.lineTo(13, 14);
+          ctx.lineTo(14, 7);
+          ctx.lineTo(6, -2);
+        } else {
+          ctx.moveTo(0, -17);
+          ctx.lineTo(12, 12);
+          ctx.lineTo(4, 9);
+          ctx.lineTo(0, 13);
+          ctx.lineTo(-4, 9);
+          ctx.lineTo(-12, 12);
+        }
         ctx.closePath();
         ctx.fill();
         ctx.shadowBlur = 0;
-        ctx.fillStyle = '#66804c';
-        ctx.beginPath();
-        ctx.moveTo(0, -8); ctx.lineTo(3, 5); ctx.lineTo(-3, 5); ctx.closePath(); ctx.fill();
-        ctx.fillStyle = '#ff9d67';
-        ctx.beginPath();
-        ctx.moveTo(-3, 11); ctx.lineTo(0, 17 + Math.random() * 7); ctx.lineTo(3, 11); ctx.fill();
+        if (flagship) {
+          ctx.fillStyle = '#547c72';
+          ctx.beginPath();
+          ctx.moveTo(0, -20); ctx.lineTo(7, -4); ctx.lineTo(0, 1); ctx.lineTo(-7, -4); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#314d4a';
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(side * 5.5, -9);
+            ctx.lineTo(side * 5.5, -26);
+            ctx.lineTo(side * 8.5, -26);
+            ctx.lineTo(side * 8.5, -9);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.fillStyle = '#ff9d67';
+          ctx.beginPath();
+          ctx.moveTo(-5, 15); ctx.lineTo(0, 23 + Math.random() * 5); ctx.lineTo(5, 15); ctx.fill();
+        } else if (stealth) {
+          ctx.fillStyle = '#52758b';
+          ctx.beginPath();
+          ctx.moveTo(0, -15); ctx.lineTo(3, -3); ctx.lineTo(0, 3); ctx.lineTo(-3, -3); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#ffb378';
+          ctx.beginPath();
+          ctx.moveTo(-3, 10); ctx.lineTo(0, 17 + Math.random() * 5); ctx.lineTo(3, 10); ctx.fill();
+        } else {
+          ctx.fillStyle = '#66804c';
+          ctx.beginPath();
+          ctx.moveTo(0, -8); ctx.lineTo(3, 5); ctx.lineTo(-3, 5); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#ff9d67';
+          ctx.beginPath();
+          ctx.moveTo(-3, 11); ctx.lineTo(0, 17 + Math.random() * 7); ctx.lineTo(3, 11); ctx.fill();
+        }
         ctx.restore();
       }
 
@@ -2510,24 +2696,29 @@
         ctx.shadowColor = '#72dfff';
         ctx.fillStyle = '#a0eeff';
         ctx.beginPath();
-        ctx.moveTo(0, -9); ctx.lineTo(8, 0); ctx.lineTo(0, 9); ctx.lineTo(-8, 0);
+        ctx.moveTo(0, -8); ctx.lineTo(8, -2); ctx.lineTo(8, 2); ctx.lineTo(0, 8); ctx.lineTo(-8, 2); ctx.lineTo(-8, -2);
         ctx.closePath(); ctx.fill();
         ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#72dfff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 11, 4, 0, 0, Math.PI * 2);
+        ctx.stroke();
         ctx.fillStyle = '#286477';
         ctx.beginPath(); ctx.arc(0, 0, 2.5, 0, Math.PI * 2); ctx.fill();
         ctx.restore();
       }
 
       function drawCloakMeter() {
-        const radius = state.player.radius + 9;
+        const radius = 5.5;
         const progress = state.cloakCharge / 4;
         ctx.save();
-        ctx.lineWidth = 2.5;
-        ctx.strokeStyle = 'rgba(80, 177, 219, .28)';
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = 'rgba(80, 177, 219, .45)';
         ctx.beginPath(); ctx.arc(state.player.x, state.player.y, radius, 0, Math.PI * 2); ctx.stroke();
         ctx.strokeStyle = state.cloakActive ? '#80e7ff' : '#56bfe9';
         ctx.shadowColor = '#49c8f4';
-        ctx.shadowBlur = state.cloakActive ? 14 : 7;
+        ctx.shadowBlur = state.cloakActive ? 10 : 5;
         ctx.beginPath();
         ctx.arc(state.player.x, state.player.y, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
         ctx.stroke();
@@ -2620,6 +2811,10 @@
       function drawBoss() {
         const boss = state.boss;
         if (!boss) return;
+        if (boss.type === 'wall') {
+          drawWallBoss(boss);
+          return;
+        }
         if (boss.type === 'orbital') {
           drawOrbitalBoss(boss);
           return;
@@ -2704,6 +2899,66 @@
         ctx.font = '500 9px "DM Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillText('SECTOR WARDEN', state.width / 2, 40);
+      }
+
+      function drawWallBoss(boss) {
+        const left = (state.width - boss.wallWidth) / 2;
+        const top = boss.y - boss.wallHeight / 2;
+        ctx.save();
+        ctx.shadowColor = '#7ce5cf'; ctx.shadowBlur = 20;
+        ctx.fillStyle = '#283b40';
+        ctx.fillRect(left, top, boss.wallWidth, boss.wallHeight);
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = '#7e9b9b'; ctx.lineWidth = 3;
+        ctx.strokeRect(left, top, boss.wallWidth, boss.wallHeight);
+        ctx.strokeStyle = 'rgba(166, 218, 210, .28)'; ctx.lineWidth = 1;
+        for (let panel = 1; panel < 12; panel++) {
+          const x = left + boss.wallWidth * panel / 12;
+          ctx.beginPath(); ctx.moveTo(x, top + 8); ctx.lineTo(x, top + boss.wallHeight - 8); ctx.stroke();
+        }
+        for (const turret of boss.turrets) {
+          if (turret.attack?.type === 'beam') {
+            const endX = turret.x + Math.cos(turret.attack.beamAngle) * turret.attack.beamLength;
+            const endY = turret.y + Math.sin(turret.attack.beamAngle) * turret.attack.beamLength;
+            ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(turret.x, turret.y); ctx.lineTo(endX, endY);
+            if (turret.attack.phase === 'telegraph') {
+              ctx.strokeStyle = 'rgba(255, 247, 205, .28)'; ctx.lineWidth = 12; ctx.stroke();
+              ctx.strokeStyle = 'rgba(255, 255, 236, .65)'; ctx.lineWidth = 2; ctx.stroke();
+            } else {
+              ctx.shadowColor = '#ff765e'; ctx.shadowBlur = 16;
+              ctx.strokeStyle = 'rgba(255, 92, 72, .78)'; ctx.lineWidth = 26; ctx.stroke();
+              ctx.strokeStyle = '#fff1be'; ctx.lineWidth = 5; ctx.stroke();
+              ctx.shadowBlur = 0;
+            }
+          }
+          ctx.fillStyle = '#9b7660';
+          ctx.fillRect(turret.x - 15, top + 23, 30, 30);
+          ctx.fillStyle = '#d7c09a';
+          ctx.fillRect(turret.x - 4, top + 42, 8, 24);
+          ctx.fillStyle = '#ffb36b';
+          ctx.beginPath(); ctx.arc(turret.x, top + 26, 5, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+
+        ctx.save();
+        ctx.translate(boss.x, boss.y);
+        ctx.shadowColor = '#73eaff'; ctx.shadowBlur = 24;
+        ctx.fillStyle = '#16282d';
+        ctx.beginPath(); ctx.arc(0, 0, boss.radius + 8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#8de8f2';
+        ctx.beginPath(); ctx.arc(0, 0, boss.radius * .72, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#e9fcff';
+        ctx.beginPath(); ctx.arc(0, 0, boss.radius * .35, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+
+        const barWidth = Math.min(360, state.width - 40);
+        const barX = (state.width - barWidth) / 2;
+        ctx.fillStyle = 'rgba(8, 12, 14, .85)'; ctx.fillRect(barX, 14, barWidth, 12);
+        ctx.fillStyle = '#62d5dc';
+        ctx.fillRect(barX + 1, 15, (barWidth - 2) * Math.max(0, boss.hp / boss.maxHp), 10);
+        ctx.fillStyle = '#edf4ee'; ctx.font = '500 9px "DM Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('IRON BULWARK / CORE', state.width / 2, 40);
       }
 
       function drawOrbitalBoss(boss) {
@@ -2876,7 +3131,7 @@
           state.wave = newWave;
           document.getElementById('wave').textContent = String(state.wave).padStart(2, '0');
         }
-        if ((state.wave === 10 || state.wave === 20)
+        if ((state.wave === 10 || state.wave === 20 || state.wave === 30)
           && state.nextBossSector === state.wave
           && state.bossCountdown === null
           && !state.bossSpawned) state.bossCountdown = 7;
@@ -3052,6 +3307,22 @@
         state.bullets = state.bullets.filter(b => !b.expired && b.x > -10 && b.x < state.width + 10 && b.y > -10 && b.y < state.height + 10);
         for (const bullet of state.enemyBullets) {
           if (bullet.expired) continue;
+          if (bullet.wallMissile) {
+            const remaining = Math.hypot(bullet.targetX - bullet.x, bullet.targetY - bullet.y);
+            const step = Math.min(bullet.speed * dt, remaining);
+            const directionX = remaining ? (bullet.targetX - bullet.x) / remaining : 0;
+            const directionY = remaining ? (bullet.targetY - bullet.y) / remaining : 0;
+            bullet.x += directionX * step;
+            bullet.y += directionY * step;
+            if (remaining <= bullet.speed * dt) {
+              bullet.expired = true;
+              fireWallRadial(bullet.x, bullet.y, 8, 235);
+              if (state.boss?.type === 'wall') {
+                state.boss.wallDelayedBursts.push({ x: bullet.x, y: bullet.y, count: 16, speed: 175, timer: .5 });
+              }
+            }
+            continue;
+          }
           if (bullet.launchDelay !== undefined) {
             bullet.launchDelay -= dt;
             if (bullet.launchDelay > 0) continue;
@@ -3121,6 +3392,19 @@
           }
           mine.timer -= dt;
           if (mine.timer <= 0) {
+            if (mine.splitCount) {
+              for (let fragment = 0; fragment < mine.splitCount; fragment++) {
+                const angle = fragment * Math.PI * 2 / mine.splitCount + Math.random() * .08;
+                state.mines.push({
+                  x: mine.x + Math.cos(angle) * 12,
+                  y: mine.y + Math.sin(angle) * 12,
+                  timer: 1.15, radius: 6
+                });
+              }
+              burst(mine.x, mine.y, '#ffb36b', 14);
+              mine.expired = true;
+              continue;
+            }
             const rotation = Math.random() * Math.PI * 2;
             for (let shot = 0; shot < 3; shot++) {
               const shotAngle = rotation + shot * Math.PI * 2 / 3;
@@ -3470,7 +3754,7 @@
           ctx.fillStyle = '#ffc06b';
           ctx.font = '500 11px "DM Mono", monospace';
           ctx.textAlign = 'center';
-          const bossName = state.wave === 20 ? 'ORBITAL COLOSSUS' : 'SECTOR WARDEN';
+          const bossName = state.wave === 20 ? 'ORBITAL COLOSSUS' : state.wave === 30 ? 'IRON BULWARK' : 'SECTOR WARDEN';
           ctx.fillText(`${bossName} IN ${Math.ceil(state.bossCountdown)}`, state.width / 2, 28);
         }
         if (state.beamActive) {
@@ -3512,7 +3796,8 @@
           ctx.stroke();
         }
         for (const bullet of state.enemyBullets) {
-          ctx.fillStyle = '#ff8068'; ctx.shadowColor = '#ff604f'; ctx.shadowBlur = 14;
+          ctx.fillStyle = bullet.wallMissile ? '#f5d490' : '#ff8068';
+          ctx.shadowColor = bullet.wallMissile ? '#ffc06b' : '#ff604f'; ctx.shadowBlur = bullet.wallMissile ? 18 : 14;
           ctx.beginPath(); ctx.arc(bullet.x, bullet.y, bullet.radius, 0, Math.PI * 2); ctx.fill();
         }
         for (const shot of state.defenseShots) {
@@ -3686,11 +3971,12 @@
           state.wave++;
           state.sectorBase = state.wave;
           state.sectorElapsed = 0;
-          state.nextBossSector = state.wave === 10 || state.wave === 20
+          state.nextBossSector = state.wave === 10 || state.wave === 20 || state.wave === 30
             ? state.wave
             : state.wave < 10 ? 10
             : state.wave < 20 ? 20
-            : 21;
+            : state.wave < 30 ? 30
+            : 31;
           state.bossCountdown = null;
           state.bossSpawned = false;
           state.boss = null;
