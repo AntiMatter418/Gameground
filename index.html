@@ -1512,11 +1512,10 @@
           return;
         }
         const shooter = Math.random() < .035;
-        const radius = shooter ? 16 : 12;
         if (shooter) {
+          const radius = 16;
           const x = radius + Math.random() * (state.width - radius * 2);
-          state.enemies.push({ x, y: -25, radius, hp: 3, maxHp: 3, speed: 0,
-            phase: Math.random() * Math.PI * 2, shooter: true, shotTimer: 1.2 });
+          spawnShooterEnemy(x, -25);
           return;
         }
         const heavy = Math.random() < Math.min(.13 + state.wave * .02, .38);
@@ -1532,6 +1531,12 @@
           direction, speed: 65, phase: Math.random() * Math.PI * 2,
           shotTimer: 2.2, mineTimer: 2
         });
+      }
+
+      function spawnShooterEnemy(x, y, shotTimer = 1.2) {
+        const radius = 16;
+        state.enemies.push({ x, y, radius, hp: 3, maxHp: 3, speed: 0,
+          phase: Math.random() * Math.PI * 2, shooter: true, shotTimer });
       }
 
       function spawnBoss() {
@@ -1563,11 +1568,18 @@
         const hpBySector = { 25: 240, 35: 320, 55: 450, 75: 620 };
         const maxHp = hpBySector[state.wave] || 240;
         const movementModes = ['burst', 'follow', 'stealth'];
-        const extraPool = ['nova', 'grenade-rush', 'mine-ring'];
-        const extras = [...extraPool].sort(() => Math.random() - .5).slice(0, 2);
+        const attackPool = [
+          'beam', 'turret', 'nova', 'grenade-rush', 'mine-ring',
+          'oscillating-volley', 'explosive-shot', 'shooter-pair'
+        ];
+        for (let index = attackPool.length - 1; index > 0; index--) {
+          const swapIndex = Math.floor(Math.random() * (index + 1));
+          [attackPool[index], attackPool[swapIndex]] = [attackPool[swapIndex], attackPool[index]];
+        }
+        const attacks = attackPool.slice(0, 2);
         const movement = movementModes[Math.floor(Math.random() * movementModes.length)];
         state.miniBoss = {
-          type: 'mini', movement, extras,
+          type: 'mini', movement, attacks,
           x: state.width / 2, y: -45, radius: 28, hp: maxHp, maxHp,
           phase: 'entrance', attackTimer: 1, turretTimer: 2,
           beamTimer: 0, beamAngle: 0, beamTelegraph: 0, beamFiring: 0,
@@ -1608,21 +1620,42 @@
         mini.beamFiring = .72;
       }
 
-      function fireMiniExtra(mini, extra) {
-        if (extra === 'nova') {
+      function fireMiniAttack(mini, attack) {
+        if (attack === 'nova') {
           for (let index = 0; index < 12; index++) {
             const angle = index * Math.PI * 2 / 12 + Math.random() * .08;
             state.enemyBullets.push({ x: mini.x, y: mini.y,
               vx: Math.cos(angle) * 220, vy: Math.sin(angle) * 220, radius: 5 });
           }
-        } else if (extra === 'grenade-rush') {
+        } else if (attack === 'oscillating-volley') {
+          for (let index = 0; index < 6; index++) {
+            const angle = index * Math.PI * 2 / 6;
+            state.enemyBullets.push({
+              x: mini.x, y: mini.y, originX: mini.x, originY: mini.y,
+              vx: Math.cos(angle) * 155, vy: Math.sin(angle) * 155,
+              angle, speed: 155, age: 0, oscillation: true, radius: 10
+            });
+          }
+        } else if (attack === 'explosive-shot') {
+          const targetX = state.player.x;
+          const targetY = state.player.y;
+          const angle = Math.atan2(targetY - mini.y, targetX - mini.x);
+          const speed = 440;
+          state.enemyBullets.push({
+            x: mini.x, y: mini.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+            speed, targetX, targetY, impactProjectile: true, radius: 8
+          });
+        } else if (attack === 'shooter-pair') {
+          spawnShooterEnemy(mini.x - 54, mini.y, .8);
+          spawnShooterEnemy(mini.x + 54, mini.y, .8);
+        } else if (attack === 'grenade-rush') {
           for (let index = 0; index < 3; index++) {
             const angle = Math.atan2(state.player.y - mini.y, state.player.x - mini.x) + (index - 1) * .18;
             state.mines.push({ x: mini.x, y: mini.y,
               vx: Math.cos(angle) * 260, vy: Math.sin(angle) * 260,
               projectileMine: true, timer: 1.25, radius: 8 });
           }
-        } else {
+        } else if (attack === 'mine-ring') {
           const count = 10;
           for (let index = 0; index < count; index++) {
             const angle = index * Math.PI * 2 / count;
@@ -1630,6 +1663,25 @@
               timer: 1.35, radius: 7 });
           }
         }
+      }
+
+      function explodeMiniShot(bullet) {
+        burst(bullet.x, bullet.y, '#ffb36b', 14);
+        for (let index = 0; index < 12; index++) {
+          const angle = index * Math.PI * 2 / 12;
+          state.enemyBullets.push({
+            x: bullet.x, y: bullet.y,
+            vx: Math.cos(angle) * 220, vy: Math.sin(angle) * 220, radius: 5
+          });
+        }
+        for (let index = 0; index < 16; index++) {
+          const angle = index * Math.PI * 2 / 16;
+          state.enemyBullets.push({
+            x: bullet.x, y: bullet.y, vx: 0, vy: 0,
+            launchAngle: angle, launchSpeed: 260, launchDelay: .5, radius: 4
+          });
+        }
+        bullet.expired = true;
       }
 
       function damageMiniBoss(damage, impactX, impactY) {
@@ -1660,12 +1712,6 @@
             mini.phase = 'moving';
             mini.attackTimer = 1.4;
           }
-        }
-
-        mini.turretTimer -= dt;
-        if (mini.turretTimer <= 0) {
-          fireMiniTurret(mini);
-          mini.turretTimer = 2;
         }
 
         if (mini.movement === 'burst') {
@@ -1719,13 +1765,22 @@
           }
         }
 
+        if (mini.attacks.includes('turret')) {
+          mini.turretTimer -= dt;
+          if (mini.turretTimer <= 0) {
+            fireMiniTurret(mini);
+            mini.turretTimer = 2;
+          }
+        }
+
         mini.attackTimer -= dt;
         if (mini.phase !== 'beam-telegraph' && mini.phase !== 'beam-firing' && mini.attackTimer <= 0) {
-          if (Math.random() < .5) {
+          const activeAttacks = mini.attacks.filter(attack => attack !== 'turret');
+          const attack = activeAttacks[Math.floor(Math.random() * activeAttacks.length)];
+          if (attack === 'beam') {
             beginMiniBeam(mini);
           } else {
-            const extra = mini.extras[Math.floor(Math.random() * mini.extras.length)];
-            fireMiniExtra(mini, extra);
+            fireMiniAttack(mini, attack);
             mini.attackTimer = 2.8;
           }
         }
@@ -3001,6 +3056,56 @@
         }
         state.bullets = state.bullets.filter(b => !b.expired && b.x > -10 && b.x < state.width + 10 && b.y > -10 && b.y < state.height + 10);
         for (const bullet of state.enemyBullets) {
+          if (bullet.expired) continue;
+          if (bullet.launchDelay !== undefined) {
+            bullet.launchDelay -= dt;
+            if (bullet.launchDelay > 0) continue;
+            bullet.vx = Math.cos(bullet.launchAngle) * bullet.launchSpeed;
+            bullet.vy = Math.sin(bullet.launchAngle) * bullet.launchSpeed;
+            delete bullet.launchDelay;
+            delete bullet.launchAngle;
+            delete bullet.launchSpeed;
+            continue;
+          }
+          if (bullet.oscillation) {
+            bullet.age += dt;
+            const lateralOffset = Math.sin(bullet.age * 7) * 28;
+            bullet.x = bullet.originX + Math.cos(bullet.angle) * bullet.speed * bullet.age
+              - Math.sin(bullet.angle) * lateralOffset;
+            bullet.y = bullet.originY + Math.sin(bullet.angle) * bullet.speed * bullet.age
+              + Math.cos(bullet.angle) * lateralOffset;
+            continue;
+          }
+          if (bullet.impactProjectile) {
+            const remaining = Math.hypot(bullet.targetX - bullet.x, bullet.targetY - bullet.y);
+            const step = Math.min(bullet.speed * dt, remaining);
+            const directionX = remaining ? (bullet.targetX - bullet.x) / remaining : 0;
+            const directionY = remaining ? (bullet.targetY - bullet.y) / remaining : 0;
+            const startX = bullet.x;
+            const startY = bullet.y;
+            bullet.x += directionX * step;
+            bullet.y += directionY * step;
+            const segmentX = bullet.x - startX;
+            const segmentY = bullet.y - startY;
+            const segmentLengthSquared = segmentX * segmentX + segmentY * segmentY;
+            const playerProgress = segmentLengthSquared
+              ? Math.max(0, Math.min(1, ((state.player.x - startX) * segmentX
+                + (state.player.y - startY) * segmentY) / segmentLengthSquared))
+              : 0;
+            const closestX = startX + segmentX * playerProgress;
+            const closestY = startY + segmentY * playerProgress;
+            const hitPlayer = Math.hypot(state.player.x - closestX, state.player.y - closestY)
+              < state.player.radius + bullet.radius;
+            if (hitPlayer || remaining <= bullet.speed * dt) {
+              if (hitPlayer && damagePlayer('#ff765e', 18)) return;
+              if (hitPlayer) {
+                bullet.x = closestX;
+                bullet.y = closestY;
+              }
+              explodeMiniShot(bullet);
+            }
+            continue;
+          }
           bullet.x += bullet.vx * dt;
           bullet.y += bullet.vy * dt;
         }
@@ -3206,6 +3311,7 @@
           }
         }
         for (const bullet of state.enemyBullets) {
+          if (bullet.expired) continue;
           if (Math.hypot(bullet.x - state.player.x, bullet.y - state.player.y) < bullet.radius + state.player.radius && !playerIsProtected()) {
             bullet.y = state.height + 20;
             if (damagePlayer('#ff765e', 18)) return;
