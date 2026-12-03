@@ -893,9 +893,7 @@
       function updateTracers(dt) {
         for (const tracer of state.tracers) {
           tracer.age += dt;
-          const targetIsValid = Boolean(tracer.target) && (tracer.target === state.boss
-            || (state.enemies.includes(tracer.target) && !tracer.target.dead));
-          if (!targetIsValid) tracer.target = nearestEnemy(tracer.x, tracer.y);
+          tracer.target = nearestEnemy(tracer.x, tracer.y);
           if (tracer.target && tracer.age >= .15) {
             const desiredAngle = Math.atan2(tracer.target.y - tracer.y, tracer.target.x - tracer.x);
             const currentAngle = Math.atan2(tracer.vy, tracer.vx);
@@ -1210,17 +1208,15 @@
           drone.y += dy / distance * step;
         }
 
-        drone.fireTimer -= dt;
-        if (drone.burstShots === 0 && drone.fireTimer <= 0) {
-          drone.fireTimer = 1;
-          if (state.enemyBullets.some(bullet => !bullet.expired)) {
-            drone.burstShots = 5;
-            drone.shotTimer = 0;
-          }
-        }
         drone.shotTimer -= dt;
-        if (drone.burstShots > 0 && drone.shotTimer <= 0) {
-          const target = state.enemyBullets.find(bullet => !bullet.expired);
+        if (drone.shotTimer <= 0) {
+          const target = state.enemyBullets.reduce((nearest, bullet) => {
+            if (bullet.expired) return nearest;
+            if (!nearest) return bullet;
+            const distanceToPlayer = Math.hypot(bullet.x - state.player.x, bullet.y - state.player.y);
+            const nearestDistanceToPlayer = Math.hypot(nearest.x - state.player.x, nearest.y - state.player.y);
+            return distanceToPlayer < nearestDistanceToPlayer ? bullet : nearest;
+          }, null);
           if (target) {
             const intercept = predictEnemyPosition(target, drone.x, drone.y, 600);
             const angle = Math.atan2(intercept.y - drone.y, intercept.x - drone.x);
@@ -1230,8 +1226,7 @@
               radius: 2, life: 1.5
             });
           }
-          drone.burstShots--;
-          drone.shotTimer = .08;
+          drone.shotTimer = 1 / 7;
         }
       }
 
@@ -1411,7 +1406,7 @@
           ? {
             x: state.player.x + 100, y: state.player.y,
             targetX: state.player.x + 100, targetY: state.player.y,
-            moveTimer: 1, fireTimer: 1, burstShots: 0, shotTimer: 0
+            moveTimer: 1, shotTimer: 0
           }
           : null;
         state.defenseShots = [];
